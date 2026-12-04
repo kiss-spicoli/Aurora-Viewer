@@ -598,6 +598,75 @@ mod tests {
         assert_eq!(after_delete(3, 2), Some(1));
     }
 
+    /// Draws the window through real egui frames: the lights listed with
+    /// their state, the selected one's sections titled with theirs, and a
+    /// delete asking first.
+    #[test]
+    fn the_window_lists_the_lights_and_titles_the_sections_with_their_state() {
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let key = MyLight {
+            name: "Key".to_owned(),
+            spot: Some(Spot::default()),
+            ..MyLight::default()
+        };
+        let rim = MyLight {
+            name: "Rim".to_owned(),
+            on: false,
+            ..MyLight::default()
+        };
+        let floor = MyLight {
+            name: "Floor".to_owned(),
+            placement: my_lights::fixed_at(7, "Home", "", (256_000, 256_000), Vec3::new(10.0, 20.0, 30.0)),
+            ..MyLight::default()
+        };
+        let (key_id, floor_id) = (key.id, floor.id);
+        world.my_lights.lights.lights = vec![key, rim, floor];
+        let p = crate::theme::Theme::default().palette();
+        let camera = CameraSpot {
+            eye: Vec3::ZERO,
+            focus: None,
+        };
+        let mut frames = crate::ui::widgets::elide_tests::Frames::new();
+        let mut window = MyLightsUi::default();
+        let mut draw = |window: &mut MyLightsUi, world: &mut World| {
+            // a window opening fades in over its first frames
+            let mut texts = Vec::new();
+            for _ in 0..30 {
+                texts = frames.run(Vec::new(), |ui| window.show(ui.ctx(), &p, world, &mut true, &camera));
+            }
+            texts.into_iter().map(|t| t.source).collect::<Vec<_>>()
+        };
+        let has = |texts: &[String], wanted: &str| texts.iter().any(|t| t == wanted);
+
+        // here: the fixed light of a region not shown is left out
+        window.select(Some(key_id));
+        let texts = draw(&mut window, &mut world);
+        assert!(has(&texts, aurora_i18n::tr!("my-lights-title")), "{texts:?}");
+        assert!(has(&texts, "Key"));
+        assert!(has(&texts, &aurora_i18n::tr!("my-lights-row-off", name = "Rim")));
+        assert!(!texts.iter().any(|t| t.contains("Floor")), "{texts:?}");
+        assert!(has(&texts, aurora_i18n::tr!("my-lights-placement-follow")));
+        assert!(has(&texts, aurora_i18n::tr!("my-lights-spot-true")));
+        assert!(has(&texts, aurora_i18n::tr!("my-lights-clear-here")));
+
+        // all: the fixed light, away, and its own sections
+        window.shown = Shown::All;
+        window.select(Some(floor_id));
+        let texts = draw(&mut window, &mut world);
+        assert!(has(
+            &texts,
+            &aurora_i18n::tr!("my-lights-row-away", name = "Floor", region = "Home")
+        ));
+        assert!(has(&texts, aurora_i18n::tr!("my-lights-placement-fixed")));
+        assert!(has(&texts, aurora_i18n::tr!("my-lights-spot-false")));
+
+        // a delete asks first, and deletes nothing until answered
+        window.confirm = Some(Confirm::Delete(floor_id));
+        let texts = draw(&mut window, &mut world);
+        assert!(has(&texts, &aurora_i18n::tr!("my-lights-confirm-delete", name = "Floor")));
+        assert_eq!(world.my_lights.lights.lights.len(), 3);
+    }
+
     #[test]
     fn the_list_fills_the_left_column_first() {
         assert_eq!(list_split(0), 0);
