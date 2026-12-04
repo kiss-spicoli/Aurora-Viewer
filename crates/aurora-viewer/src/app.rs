@@ -9193,9 +9193,13 @@ impl App {
             let (eye, target) = crate::demo::my_lights::view(&mode, at, yaw);
             self.camera.set_view(eye, target, &mut self.world.agent, &self.settings.camera);
             log::info!("demo My Lights: {mode}, {} lights", self.world.my_lights.lights.lights.len());
-            if crate::demo::my_lights::window() {
+            if let Some(edit) = crate::demo::my_lights::window() {
                 self.panels.my_lights = true;
-                self.my_lights_ui.select(self.world.my_lights.lights.lights.first().map(|l| l.id));
+                let first = self.world.my_lights.lights.lights.first().map(|l| l.id);
+                self.my_lights_ui.select(first);
+                if let (true, Some(id)) = (edit, first) {
+                    self.my_lights_ui.edit(id);
+                }
             }
         }
         // where the follow lights are, against the avatar and its facing,
@@ -20456,6 +20460,10 @@ impl App {
                     ui::beacons::draw_guides(&ctx, &p, &self.world, projector, &self.scene.light_boxes, &self.settings.beacons);
                     ui::portals::labels(&ctx, &p, &self.world, projector);
                     self.director_world(&ctx, &p, projector);
+                    // My Lights' beacons and the handles of the light edited
+                    let poses = self.scene.my_light_poses(&self.world, std::time::Instant::now());
+                    self.my_lights_ui
+                        .world(&ctx, &p, projector, &mut self.world, &poses, &mut self.panels.my_lights);
                 }
                 if !bare {
                     self.build.draw_world_guides(

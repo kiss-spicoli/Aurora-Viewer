@@ -1,0 +1,601 @@
+// Original copyright notices of the code this file ports or follows, from the
+// AyaneStorm and KStorm viewer sources (indra/, both built on Firestorm):
+//   newview/asfloatermylights.cpp (ASFloaterMyLights::renderAllLightBeacons)
+//     no copyright line in its header: written by chanayane (AyaneStorm),
+//     extended by Kissmy Spicoli (KStorm)
+//     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
+// and from the Second Life viewer and Firestorm sources (indra/):
+//   newview/llmanipscale.cpp, newview/llmanipscale.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from December 2026 on (dates in the Git history). LGPL 2.1
+// code is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
+//! My Lights in the world: a beacon on each lit light, which a click
+//! selects in the window and a right click offers to edit; and the
+//! handles of the light being edited, the build tools' own: arrows and
+//! planes move it, rings turn its spot (Ctrl held), stretch handles set
+//! its reach and its cone (Ctrl + Shift held), as LLManipTranslate,
+//! LLManipRotate and LLManipScale do for an object.
+//!
+//! The handles write the light's own values, which the window's sliders
+//! show as they move: a follow light's distance, height and azimuth around
+//! its joint, in that joint's axes; a fixed light's offsets, its base
+//! taking what goes past ±10 m; a spot's aim offsets when it follows a
+//! joint, its heading and elevation when its aim is fixed; the radius, and
+//! the field of view from the cone's sides. Escape during a drag puts the
+//! light back, and Escape otherwise ends the edit. Nothing is sent to the
+//! grid: the lights are this viewer's only.
+
+use super::{Confirm, MyLightsUi};
+use crate::build::draw::light_radius_circles;
+use crate::build::geom::nearest_on_line;
+use crate::ik_edit::gizmo::{self as handles, Geometry, Tool};
+use crate::scene::lights::MyLightPose;
+use crate::theme::Palette;
+use crate::ui::hud::Projector;
+use crate::ui::{menu, widgets};
+use crate::world::World;
+use crate::world::my_lights::{self, MyLight, Placement};
+use egui::{Align2, Color32, Id, Sense, Stroke, Vec2};
+use glam::{Quat, Vec3};
+use uuid::Uuid;
+
+/// A beacon's dot (points) and the area a click on it takes.
+const DOT: f32 = 5.0;
+const PICK: f32 = 22.0;
+/// A stretch handle's box and its pick radius (LLManipScale's 14 pt).
+const BOX: f32 = 10.0;
+const BOX_PICK: f32 = 14.0;
+/// KStorm's beacon arm along a spot's beam: 0.4 m, and 1 m more for each
+/// 20 m of radius × intensity.
+fn aim_length(light: &MyLight) -> f32 {
+    0.4 + light.radius * light.intensity / 20.0
+}
+
+/// The edit tool chosen in the window; Ctrl and Ctrl + Shift choose the
+/// rotation and the stretch for as long as they are held, as for objects.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum LightTool {
+    #[default]
+    Move,
+    Rotate,
+    Stretch,
+}
+
+/// The light and its pose where a handle drag began: Escape puts it back,
+/// and each frame of the drag starts from it.
+#[derive(Clone)]
+pub(super) struct DragStart {
+    light: MyLight,
+    position: Vec3,
+    forward: Vec3,
+    basis: Quat,
+}
+
+/// A stretch handle.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Stretch {
+    /// Along a direction from the light: the radius.
+    Reach(Vec3),
+    /// A side of the spot's cone, at its tip: the field of view.
+    Side(Vec3),
+}
+
+#[derive(Clone)]
+pub(super) struct StretchDrag {
+    handle: Stretch,
+}
+
+fn light_color(light: &MyLight) -> Color32 {
+    // a beacon takes its light's own colour, as KStorm's does
+    let [r, g, b, _] = super::srgb_bytes(light.color);
+    Color32::from_rgb(r, g, b)
+}
+
+fn beacon_id(id: Uuid) -> Id {
+    Id::unique(("my_light_beacon", id))
+}
+
+fn handles_id() -> Id {
+    Id::unique("my_light_handles")
+}
+
+impl MyLightsUi {
+    /// The lights in the world: beacons while the window is open, the
+    /// set's "Show beacons" is on or a light is edited; the handles of the
+    /// edited light. `poses` are the lit lights' (`Scene::my_light_poses`).
+    pub fn world(&mut self, ctx: &egui::Context, p: &Palette, proj: &Projector, world: &mut World, poses: &[MyLightPose], open: &mut bool) {
+        let set = &world.my_lights.lights;
+        if self.editing.is_some_and(|id| !set.lights.iter().any(|l| l.id == id)) {
+            self.stop_editing();
+        }
+        if !set.master || !(*open || set.beacons || self.editing.is_some()) {
+            self.stop_editing();
+            return;
+        }
+        let painter = crate::ui::hud::world_painter(ctx);
+        for pose in poses {
+            let Some(light) = set.lights.get(pose.index) else {
+                continue;
+            };
+            let Some((at, _)) = proj.project(pose.position) else {
+                continue;
+            };
+            let color = light_color(light);
+            if let Some(rotation) = pose.rotation
+                && let Some((tip, _)) = proj.project(pose.position + rotation * Vec3::NEG_Z * aim_length(light))
+            {
+                painter.line_segment([at, tip], Stroke::new(2.0, color));
+            }
+            let chosen = self.selected == Some(light.id);
+            if chosen {
+                painter.circle_stroke(at, DOT + 4.0, Stroke::new(2.0, p.violet_light));
+            }
+            painter.circle_filled(at, DOT, color);
+            painter.circle_stroke(at, DOT, Stroke::new(1.0, p.bar));
+        }
+        // the clicks: a beacon's own, never a walk to where it is
+        let mut action = None;
+        for pose in poses {
+            let Some(light) = world.my_lights.lights.lights.get(pose.index) else {
+                continue;
+            };
+            let Some((at, _)) = proj.project(pose.position) else {
+                continue;
+            };
+            let (id, lit, name) = (light.id, light.on, light.name.clone());
+            widgets::solid_background(ctx, beacon_id(id));
+            let response = egui::Area::new(beacon_id(id))
+                .order(egui::Order::Background)
+                .pivot(Align2::CENTER_CENTER)
+                .fixed_pos(at)
+                .constrain(false)
+                .show(ctx, |ui| ui.allocate_response(Vec2::splat(PICK), Sense::click()))
+                .inner;
+            if response.clicked() {
+                action = Some(BeaconAction::Select(id));
+            }
+            let editing = self.editing == Some(id);
+            response.on_hover_text(name).context_menu(|ui| {
+                let edit = if editing {
+                    aurora_i18n::tr!("my-lights-stop-editing")
+                } else {
+                    aurora_i18n::tr!("my-lights-edit")
+                };
+                if menu::item(ui, p, "pencil-filled", edit) {
+                    action = Some(if editing {
+                        BeaconAction::StopEditing
+                    } else {
+                        BeaconAction::Edit(id)
+                    });
+                }
+                if menu::check(ui, p, "bulb-filled", aurora_i18n::tr!("my-lights-on"), lit, true) {
+                    action = Some(BeaconAction::Toggle(id));
+                }
+                if menu::item(ui, p, "trash-filled", aurora_i18n::tr!("my-lights-delete-ellipsis")) {
+                    action = Some(BeaconAction::Delete(id));
+                }
+                menu::separator(ui, p);
+                if menu::item(ui, p, "bulb-filled", aurora_i18n::tr!("my-lights-open-window")) {
+                    action = Some(BeaconAction::Open(id));
+                }
+            });
+        }
+        match action {
+            Some(BeaconAction::Select(id)) => {
+                self.selected = Some(id);
+                if self.editing.is_some() {
+                    self.edit(id);
+                }
+            }
+            Some(BeaconAction::Edit(id)) => self.edit(id),
+            Some(BeaconAction::StopEditing) => self.stop_editing(),
+            Some(BeaconAction::Toggle(id)) => {
+                if let Some(light) = world.my_lights.lights.lights.iter_mut().find(|l| l.id == id) {
+                    light.on = !light.on;
+                }
+            }
+            Some(BeaconAction::Delete(id)) => {
+                self.selected = Some(id);
+                *open = true;
+                self.confirm = Some(Confirm::Delete(id));
+            }
+            Some(BeaconAction::Open(id)) => {
+                self.selected = Some(id);
+                widgets::open_floater(ctx, super::WINDOW, open);
+            }
+            None => {}
+        }
+        self.handles(ctx, p, proj, world, poses);
+    }
+
+    /// Edits a light with the handles, and selects it in the window.
+    pub fn edit(&mut self, id: Uuid) {
+        if self.editing != Some(id) {
+            self.stop_editing();
+        }
+        self.selected = Some(id);
+        self.editing = Some(id);
+    }
+
+    pub fn stop_editing(&mut self) {
+        self.editing = None;
+        self.gizmo.cancel();
+        self.drag_start = None;
+        self.stretch = None;
+    }
+
+    /// The tool in use: the window's, or the one the held keys choose
+    /// (Ctrl: rotate; Ctrl + Shift: stretch), as the build tools do.
+    fn tool_now(&self, ctx: &egui::Context) -> LightTool {
+        let (command, shift) = ctx.input(|i| (i.modifiers.command, i.modifiers.shift));
+        match (command, shift) {
+            (true, true) => LightTool::Stretch,
+            (true, false) => LightTool::Rotate,
+            _ => self.tool,
+        }
+    }
+
+    fn handles(&mut self, ctx: &egui::Context, p: &Palette, proj: &Projector, world: &mut World, poses: &[MyLightPose]) {
+        let Some(id) = self.editing else {
+            return;
+        };
+        let lights = &mut world.my_lights.lights.lights;
+        let Some(pose) = poses.iter().find(|pose| lights.get(pose.index).is_some_and(|l| l.id == id)) else {
+            // off, or away: nothing to hold
+            self.gizmo.cancel();
+            self.stretch = None;
+            return;
+        };
+        let Some(light) = lights.get_mut(pose.index) else {
+            return;
+        };
+        let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let dragging = self.gizmo.dragging() || self.stretch.is_some();
+        if escape {
+            if dragging {
+                if let Some(start) = self.drag_start.take() {
+                    *light = start.light;
+                }
+                self.gizmo.cancel();
+                self.stretch = None;
+            } else {
+                self.stop_editing();
+            }
+            return;
+        }
+        let tool = match &self.stretch {
+            Some(_) => LightTool::Stretch,
+            None if self.gizmo.dragging() => match self.gizmo.dragging_tool() {
+                Some(Tool::Rotate) => LightTool::Rotate,
+                _ => LightTool::Move,
+            },
+            None => self.tool_now(ctx),
+        };
+        let owns = match tool {
+            LightTool::Move | LightTool::Rotate => self.gizmo_handles(ctx, p, proj, light, pose, tool),
+            LightTool::Stretch => self.stretch_handles(ctx, p, proj, light, pose),
+        };
+        if !self.gizmo.dragging() && self.stretch.is_none() {
+            self.drag_start = None;
+        }
+        if owns && let Some(at) = ctx.input(|i| i.pointer.hover_pos()) {
+            // the press is the handles', never a walk nor a pick in the world
+            widgets::solid_background(ctx, handles_id());
+            egui::Area::new(handles_id())
+                .order(egui::Order::Background)
+                .pivot(Align2::CENTER_CENTER)
+                .fixed_pos(at)
+                .constrain(false)
+                .show(ctx, |ui| ui.allocate_response(Vec2::splat(24.0), Sense::click_and_drag()));
+        }
+    }
+
+    /// Move and rotate through the build tools' arrows, planes and rings
+    /// (`ik_edit::gizmo`). A follow light moves in its joint's axes, a
+    /// fixed one in the world's; a spot turns about the world's up and its
+    /// own level side.
+    fn gizmo_handles(
+        &mut self,
+        ctx: &egui::Context,
+        p: &Palette,
+        proj: &Projector,
+        light: &mut MyLight,
+        pose: &MyLightPose,
+        tool: LightTool,
+    ) -> bool {
+        let forward = pose.rotation.map(|r| r * Vec3::NEG_Z);
+        let (gizmo_tool, basis) = match (tool, forward) {
+            (LightTool::Rotate, Some(f)) => (Tool::Rotate, Quat::from_rotation_z(f.y.atan2(f.x))),
+            // a light without a spot has nothing to turn
+            (LightTool::Rotate, None) => return false,
+            _ => (Tool::Move, pose.follow.map_or(Quat::IDENTITY, |(_, turn)| turn)),
+        };
+        let Some(geometry) = Geometry::new(proj, pose.position, basis, gizmo_tool) else {
+            return false;
+        };
+        let was = self.gizmo.dragging();
+        let (owns, change) = self.gizmo.show(
+            ctx,
+            p,
+            geometry,
+            handles::Pose {
+                position: pose.position,
+                rotation: basis,
+            },
+            true,
+            handles::DEFAULT_SENSITIVITY,
+        );
+        if self.gizmo.dragging() && !was {
+            self.drag_start = Some(DragStart {
+                light: light.clone(),
+                position: pose.position,
+                forward: forward.unwrap_or(Vec3::NEG_Z),
+                basis,
+            });
+        }
+        if let (Some((moved, kind)), Some(start)) = (change, &self.drag_start) {
+            match kind {
+                Tool::Move => move_light(light, start, pose, moved.position - start.position),
+                Tool::Rotate => {
+                    let turn = (moved.rotation * start.basis.inverse()).normalize();
+                    aim_light(light, start, pose, turn * start.forward);
+                }
+            }
+        }
+        owns
+    }
+
+    /// LLManipScale's handles, for a light: on a point light, six boxes on
+    /// its sphere, each setting the radius; on a spot, one at the beam's
+    /// end for the radius and four on the cone's sides for its width.
+    fn stretch_handles(&mut self, ctx: &egui::Context, p: &Palette, proj: &Projector, light: &mut MyLight, pose: &MyLightPose) -> bool {
+        let Some(cam) = handles::camera(proj) else {
+            return false;
+        };
+        let boxes = stretch_boxes(light, pose);
+        let painter = crate::ui::hud::world_painter(ctx);
+        // the reach and the cone
+        let shape = Stroke::new(1.0, p.violet_light.gamma_multiply(0.7));
+        let segment = |a: Vec3, b: Vec3| {
+            if let (Some((a, _)), Some((b, _))) = (proj.project(a), proj.project(b)) {
+                painter.line_segment([a, b], shape);
+            }
+        };
+        match pose.rotation {
+            None => light_radius_circles(pose.position, light.radius).for_each(|[a, b]| segment(a, b)),
+            Some(_) => {
+                for (_, at) in boxes.iter().filter(|(h, _)| matches!(h, Stretch::Side(_))) {
+                    segment(pose.position, *at);
+                }
+                let corners: Vec<Vec3> = boxes.iter().filter(|(h, _)| matches!(h, Stretch::Side(_))).map(|b| b.1).collect();
+                for (i, a) in corners.iter().enumerate() {
+                    segment(*a, corners[(i + 1) % corners.len()]);
+                }
+            }
+        }
+        let (pointer, pressed, down) = ctx.input(|i| (i.pointer.interact_pos(), i.pointer.primary_pressed(), i.pointer.primary_down()));
+        let over_world = pointer.is_some_and(|at| ctx.layer_id_at(at).is_none_or(|l| l.order <= egui::Order::Background));
+        let hover = pointer.filter(|_| over_world && self.stretch.is_none()).and_then(|at| {
+            boxes
+                .iter()
+                .filter_map(|(h, w)| proj.project(*w).map(|(s, _)| (*h, s.distance(at))))
+                .filter(|(_, d)| *d <= BOX_PICK)
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(h, _)| h)
+        });
+        if pressed && let Some(handle) = hover {
+            self.stretch = Some(StretchDrag { handle });
+            self.drag_start = Some(DragStart {
+                light: light.clone(),
+                position: pose.position,
+                forward: pose.rotation.map_or(Vec3::NEG_Z, |r| r * Vec3::NEG_Z),
+                basis: Quat::IDENTITY,
+            });
+        }
+        let active = self.stretch.as_ref().map(|s| s.handle);
+        for (handle, at) in &boxes {
+            if let Some((s, _)) = proj.project(*at) {
+                let lit = Some(*handle) == active || Some(*handle) == hover;
+                let fill = if lit { p.violet_light } else { p.ink };
+                let rect = egui::Rect::from_center_size(s, Vec2::splat(BOX));
+                painter.rect_filled(rect, ctx.global_style().visuals.widgets.inactive.corner_radius, fill);
+                painter.rect_stroke(
+                    rect,
+                    ctx.global_style().visuals.widgets.inactive.corner_radius,
+                    Stroke::new(1.0, p.bar),
+                    egui::StrokeKind::Outside,
+                );
+            }
+        }
+        if let (Some(drag), Some(at), Some(start)) = (&self.stretch, pointer, &self.drag_start) {
+            let (o, d) = cam.ray(at.x * cam.ppp, at.y * cam.ppp);
+            match drag.handle {
+                Stretch::Reach(dir) => {
+                    if let Some(t) = nearest_on_line(o, d, start.position, start.position + dir) {
+                        light.radius = t.abs().clamp(0.1, 20.0);
+                    }
+                }
+                Stretch::Side(dir) => {
+                    let tip = start.position + start.forward * start.light.radius;
+                    if let (Some(t), Some(spot)) = (nearest_on_line(o, d, tip, tip + dir), light.spot.as_mut()) {
+                        spot.fov = my_lights::fov_from(start.light.radius, t);
+                    }
+                }
+            }
+            if !down {
+                self.stretch = None;
+            }
+        }
+        let owns = hover.is_some() || self.stretch.is_some();
+        if owns {
+            ctx.set_cursor_icon(if down { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab });
+        }
+        owns
+    }
+}
+
+enum BeaconAction {
+    Select(Uuid),
+    Edit(Uuid),
+    StopEditing,
+    Toggle(Uuid),
+    Delete(Uuid),
+    Open(Uuid),
+}
+
+/// The stretch handles of a light where it is now, with where each sits.
+fn stretch_boxes(light: &MyLight, pose: &MyLightPose) -> Vec<(Stretch, Vec3)> {
+    let at = pose.position;
+    match (pose.rotation, light.spot.as_ref()) {
+        (Some(rotation), Some(spot)) => {
+            let forward = rotation * Vec3::NEG_Z;
+            let tip = at + forward * light.radius;
+            // a very wide cone keeps its handles near
+            let half = (light.radius * (spot.fov * 0.5).tan()).min(light.radius * 3.0);
+            let mut boxes = vec![(Stretch::Reach(forward), tip)];
+            for side in [
+                rotation * Vec3::X,
+                rotation * Vec3::Y,
+                rotation * Vec3::NEG_X,
+                rotation * Vec3::NEG_Y,
+            ] {
+                boxes.push((Stretch::Side(side), tip + side * half));
+            }
+            boxes
+        }
+        _ => [Vec3::X, Vec3::Y, Vec3::Z, Vec3::NEG_X, Vec3::NEG_Y, Vec3::NEG_Z]
+            .into_iter()
+            .map(|axis| (Stretch::Reach(axis), at + axis * light.radius))
+            .collect(),
+    }
+}
+
+/// The light moved by `delta` from where the drag began: a follow light's
+/// distance, height and azimuth around its joint, a fixed light's offset
+/// and base.
+fn move_light(light: &mut MyLight, start: &DragStart, pose: &MyLightPose, delta: Vec3) {
+    let to = start.position + delta;
+    match (&mut light.placement, &start.light.placement) {
+        (
+            Placement::Follow {
+                distance, height, azimuth, ..
+            },
+            Placement::Follow { .. },
+        ) => {
+            if let Some((joint, turn)) = pose.follow {
+                (*distance, *height, *azimuth) = my_lights::follow_from(joint, turn, to);
+            }
+        }
+        (Placement::Fixed { base, offset, .. }, Placement::Fixed { base: b0, offset: o0, .. }) => {
+            (*base, *offset) = my_lights::fixed_moved(*b0, *o0, delta);
+        }
+        _ => {}
+    }
+}
+
+/// The spot turned to point along `forward`: its heading and elevation
+/// when its aim is fixed, else its aim offsets from the joint it follows.
+fn aim_light(light: &mut MyLight, start: &DragStart, pose: &MyLightPose, forward: Vec3) {
+    let fixed = start.light.fixed_aim().is_some();
+    let Some(spot) = light.spot.as_mut() else {
+        return;
+    };
+    if fixed {
+        (spot.aim_heading, spot.aim_elevation) = my_lights::heading_elevation(forward);
+    } else if let Some(base) = pose.aim_base {
+        (spot.aim_yaw, spot.aim_pitch) = my_lights::aim_offsets(base, forward);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::my_lights::Spot;
+
+    fn pose(rotation: Option<Quat>) -> MyLightPose {
+        MyLightPose {
+            index: 0,
+            position: Vec3::new(10.0, 10.0, 2.0),
+            follow: None,
+            rotation,
+            aim_base: rotation,
+        }
+    }
+
+    #[test]
+    fn a_point_light_has_six_reach_boxes_and_a_spot_a_reach_and_four_sides() {
+        let light = MyLight::default();
+        let boxes = stretch_boxes(&light, &pose(None));
+        assert_eq!(boxes.len(), 6);
+        assert!(
+            boxes
+                .iter()
+                .all(|(h, at)| matches!(h, Stretch::Reach(_)) && (at.distance(Vec3::new(10.0, 10.0, 2.0)) - 5.0).abs() < 1e-4)
+        );
+        let spot = MyLight {
+            spot: Some(Spot::default()),
+            ..MyLight::default()
+        };
+        let down = Quat::IDENTITY; // -Z: straight down
+        let boxes = stretch_boxes(&spot, &pose(Some(down)));
+        assert_eq!(boxes.len(), 5);
+        assert!(matches!(boxes[0].0, Stretch::Reach(_)));
+        assert!((boxes[0].1 - Vec3::new(10.0, 10.0, -3.0)).length() < 1e-4);
+        assert!(boxes[1..].iter().all(|(h, _)| matches!(h, Stretch::Side(_))));
+    }
+
+    #[test]
+    fn a_follow_light_moved_by_its_arrows_takes_new_follow_values() {
+        let mut light = MyLight::default();
+        let joint = (Vec3::new(5.0, 5.0, 1.0), Quat::IDENTITY);
+        let pose = MyLightPose {
+            index: 0,
+            position: my_lights::follow_position(joint.0, joint.1, 0.5, 0.0, 0.0),
+            follow: Some(joint),
+            rotation: None,
+            aim_base: None,
+        };
+        let start = DragStart {
+            light: light.clone(),
+            position: pose.position,
+            forward: Vec3::NEG_Z,
+            basis: Quat::IDENTITY,
+        };
+        // half a metre further forward and 0.3 up: distance 1, height 0.3
+        move_light(&mut light, &start, &pose, Vec3::new(0.5, 0.0, 0.3));
+        let Placement::Follow {
+            distance, height, azimuth, ..
+        } = light.placement
+        else {
+            panic!("still a follow light");
+        };
+        assert!((distance - 1.0).abs() < 1e-4 && (height - 0.3).abs() < 1e-4 && azimuth.abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_fixed_spot_turned_by_its_rings_takes_a_heading_and_elevation() {
+        let mut light = MyLight {
+            placement: my_lights::fixed_at(1, "Home", "", (0, 0), Vec3::new(10.0, 10.0, 5.0)),
+            spot: Some(Spot {
+                aim_fixed: true,
+                ..Spot::default()
+            }),
+            ..MyLight::default()
+        };
+        let start = DragStart {
+            light: light.clone(),
+            position: Vec3::new(10.0, 10.0, 5.0),
+            forward: Vec3::NEG_Z,
+            basis: Quat::IDENTITY,
+        };
+        // toward the east, 45 degrees down
+        aim_light(&mut light, &start, &pose(None), Vec3::new(1.0, 0.0, -1.0));
+        let spot = light.spot.expect("a spot");
+        assert!((spot.aim_heading - 90.0).abs() < 1e-3 && (spot.aim_elevation + 45.0).abs() < 1e-3);
+    }
+}

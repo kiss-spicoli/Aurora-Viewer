@@ -26,6 +26,9 @@ use egui::{RichText, Vec2};
 use glam::Vec3;
 use uuid::Uuid;
 
+mod world;
+pub use world::LightTool;
+
 pub const WINDOW: &str = "my_lights";
 
 /// The joints a spot aims at, as KStorm's aim list (ks_light_aim_joint),
@@ -83,6 +86,12 @@ pub struct MyLightsUi {
     selected: Option<Uuid>,
     shown: Shown,
     confirm: Option<Confirm>,
+    /// The light the handles edit in the world (`world.rs`).
+    editing: Option<Uuid>,
+    tool: LightTool,
+    gizmo: crate::ik_edit::gizmo::Gizmo,
+    drag_start: Option<world::DragStart>,
+    stretch: Option<world::StretchDrag>,
 }
 
 /// Where a light is, for the list: here, away in a region not loaded, or
@@ -206,6 +215,10 @@ impl MyLightsUi {
                 widgets::switch_labeled(ui, p, &mut set.only_mine, aurora_i18n::tr!("my-lights-only-mine"))
                     .on_hover_text(aurora_i18n::tr!("my-lights-only-mine-help"));
             });
+            cols[0].add_enabled_ui(set.master, |ui| {
+                widgets::switch_labeled(ui, p, &mut set.beacons, aurora_i18n::tr!("my-lights-beacons"))
+                    .on_hover_text(aurora_i18n::tr!("my-lights-beacons-help"));
+            });
         });
     }
 
@@ -319,7 +332,42 @@ impl MyLightsUi {
             ui.label(aurora_i18n::tr!("my-lights-name"));
             ui.add(egui::TextEdit::singleline(&mut light.name).desired_width(200.0).char_limit(63));
         });
-        widgets::switch_labeled(ui, p, &mut light.on, aurora_i18n::tr!("my-lights-on"));
+        ui.horizontal(|ui| {
+            widgets::switch_labeled(ui, p, &mut light.on, aurora_i18n::tr!("my-lights-on"));
+            ui.add_space(12.0);
+            // the handles in the world, and their tool (Ctrl and Ctrl +
+            // Shift choose rotate and stretch while held, as for objects)
+            let editing = self.editing == Some(light.id);
+            let (icon, label) = if editing {
+                ("pencil-off", aurora_i18n::tr!("my-lights-stop-editing"))
+            } else {
+                ("pencil-filled", aurora_i18n::tr!("my-lights-edit"))
+            };
+            let size = Vec2::new(0.0, 24.0);
+            if widgets::action_button(ui, p, icon, label, ActionKind::Flat, size)
+                .on_hover_text(aurora_i18n::tr!("my-lights-edit-help"))
+                .clicked()
+            {
+                if editing {
+                    self.stop_editing();
+                } else {
+                    self.edit(light.id);
+                }
+            }
+        });
+        if self.editing == Some(light.id) {
+            ui.horizontal(|ui| {
+                widgets::radio_value(ui, p, &mut self.tool, LightTool::Move, aurora_i18n::tr!("my-lights-tool-move"));
+                widgets::radio_value(ui, p, &mut self.tool, LightTool::Rotate, aurora_i18n::tr!("my-lights-tool-rotate"));
+                widgets::radio_value(
+                    ui,
+                    p,
+                    &mut self.tool,
+                    LightTool::Stretch,
+                    aurora_i18n::tr!("my-lights-tool-stretch"),
+                );
+            });
+        }
         ui.horizontal(|ui| {
             ui.label(aurora_i18n::tr!("my-lights-color"));
             let mut c = srgb_bytes(light.color);

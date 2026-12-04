@@ -418,6 +418,88 @@ pub fn spot_rotation(
     (base * offset).normalize()
 }
 
+/// The follow placement that puts a light at `at` (render space), around
+/// a joint at `joint_pos` turned `joint_rot`: [`follow_position`] inverted.
+/// The light's handles move it, and the window's sliders follow: distance
+/// and height stop at the sliders' ends, the azimuth turns all the way.
+/// Aurora's own: KStorm moves a light with its sliders only.
+pub fn follow_from(joint_pos: Vec3, joint_rot: Quat, at: Vec3) -> (f32, f32, f32) {
+    let local = joint_rot.inverse() * (at - joint_pos);
+    let distance = local.truncate().length();
+    let azimuth = if distance > 1e-4 {
+        local.y.atan2(local.x).to_degrees().rem_euclid(360.0)
+    } else {
+        0.0
+    };
+    (
+        distance.clamp(MIN_FOLLOW_DISTANCE, MAX_FOLLOW_DISTANCE),
+        local.z.clamp(-MAX_FOLLOW_HEIGHT, MAX_FOLLOW_HEIGHT),
+        azimuth.min(359.9),
+    )
+}
+
+/// The window's ranges of a follow light (floater_as_my_lights.xml).
+pub const MIN_FOLLOW_DISTANCE: f32 = 0.05;
+pub const MAX_FOLLOW_DISTANCE: f32 = 3.0;
+pub const MAX_FOLLOW_HEIGHT: f32 = 2.0;
+
+/// A fixed light moved by `delta` (metres): the offset takes the move
+/// while it stays within ±`MAX_FIXED_OFFSET`, and what goes past it moves
+/// the base, so a drag never meets a wall and the sliders stay at their
+/// end (decided for Aurora: KStorm moves a fixed light with its sliders
+/// only).
+pub fn fixed_moved(base: [f64; 3], offset: [f32; 3], delta: Vec3) -> ([f64; 3], [f32; 3]) {
+    let mut base = base;
+    let mut offset = clamp_offset(offset);
+    for axis in 0..3 {
+        let wanted = offset[axis] + delta[axis];
+        let kept = wanted.clamp(-MAX_FIXED_OFFSET, MAX_FIXED_OFFSET);
+        base[axis] += f64::from(wanted - kept);
+        offset[axis] = kept;
+    }
+    (base, offset)
+}
+
+/// The aim offsets (yaw, pitch: degrees, within ±90 as the window's
+/// sliders) that turn a spot whose base rotation (no offset) is `base` to
+/// point along `forward`: [`spot_rotation`]'s offset inverted. A spot
+/// aimed at a joint keeps following it; its handles change the offsets.
+pub fn aim_offsets(base: Quat, forward: Vec3) -> (f32, f32) {
+    let Some(d) = (base.inverse() * forward).try_normalize() else {
+        return (0.0, 0.0);
+    };
+    // offset * -Z = (-cos p sin y, sin p, -cos p cos y)
+    let pitch = d.y.clamp(-1.0, 1.0).asin().to_degrees();
+    let yaw = (-d.x).atan2(-d.z).to_degrees();
+    (yaw.clamp(-90.0, 90.0), pitch.clamp(-90.0, 90.0))
+}
+
+/// A fixed aim's compass heading (degrees, 0..360 from north, clockwise)
+/// and elevation (−90..90) for a direction: [`spot_rotation`]'s fixed aim
+/// inverted.
+pub fn heading_elevation(forward: Vec3) -> (f32, f32) {
+    let Some(f) = forward.try_normalize() else {
+        return (0.0, -90.0);
+    };
+    let elevation = f.z.clamp(-1.0, 1.0).asin().to_degrees();
+    let heading = if f.truncate().length_squared() > 1e-8 {
+        f.x.atan2(f.y).to_degrees().rem_euclid(360.0).min(359.9)
+    } else {
+        0.0
+    };
+    (heading, elevation)
+}
+
+/// A spot's field of view (radians) for a cone `across` metres wide on
+/// each side at `along` metres from the light: the side handles of the
+/// cone, within the window's 1..170 degrees.
+pub fn fov_from(along: f32, across: f32) -> f32 {
+    if along <= 1e-4 {
+        return 170f32.to_radians();
+    }
+    (2.0 * (across.abs() / along).atan()).clamp(1f32.to_radians(), 170f32.to_radians())
+}
+
 /// The lights of a stored file. A file written before intensity and boost
 /// became one value keeps its brightness: each light's boost (1..4) is
 /// folded into its intensity (0..1) and dropped.
@@ -616,6 +698,60 @@ mod tests {
         assert!(close(linear_color([1.0; 3], 9.0), Vec3::splat(13.0)));
         assert!(close(linear_color([1.0; 3], -1.0), Vec3::ZERO));
         assert!(close(linear_color([1.0; 3], f32::NAN), Vec3::ZERO));
+    }
+
+    #[test]
+    fn a_light_moved_by_its_handles_comes_back_as_its_follow_values() {
+        let joint = Vec3::new(10.0, 20.0, 1.5);
+        let turn = Quat::from_rotation_z(0.7);
+        for (d, h, a) in [(0.5, 0.0, 0.0), (1.2, -0.4, 90.0), (2.0, 1.5, 200.0), (0.3, 0.2, 359.0)] {
+            let at = follow_position(joint, turn, d, h, a);
+            let (d2, h2, a2) = follow_from(joint, turn, at);
+            assert!(
+                (d2 - d).abs() < 1e-4 && (h2 - h).abs() < 1e-4 && (a2 - a).abs() < 1e-3,
+                "{d} {h} {a}"
+            );
+        }
+        // past the sliders' ends: distance and height stop there
+        let far = follow_position(joint, turn, 9.0, 5.0, 45.0);
+        let (d, h, _) = follow_from(joint, turn, far);
+        assert_eq!((d, h), (MAX_FOLLOW_DISTANCE, MAX_FOLLOW_HEIGHT));
+        assert_eq!(follow_from(joint, turn, joint), (MIN_FOLLOW_DISTANCE, 0.0, 0.0));
+    }
+
+    #[test]
+    fn a_fixed_light_moved_past_its_offsets_moves_its_base() {
+        let base = [256_100.0, 256_200.0, 30.0];
+        let (b, o) = fixed_moved(base, [2.0, 0.0, 9.0], Vec3::new(3.0, -4.0, 5.0));
+        assert_eq!(o, [5.0, -4.0, 10.0]);
+        assert_eq!(b, [256_100.0, 256_200.0, 34.0]);
+        // the light is where the move puts it
+        let before = fixed_position((256_000, 256_000), base, [2.0, 0.0, 9.0]);
+        let after = fixed_position((256_000, 256_000), b, o);
+        assert!(close(after - before, Vec3::new(3.0, -4.0, 5.0)));
+    }
+
+    #[test]
+    fn a_spot_turned_by_its_handles_comes_back_as_its_aim_values() {
+        let position = Vec3::new(1.0, 2.0, 3.0);
+        let target = Some(Vec3::new(4.0, 6.0, 2.0));
+        let base = spot_rotation(position, target, Vec3::ZERO, 0.0, 0.0, None);
+        for (yaw, pitch) in [(0.0, 0.0), (30.0, -20.0), (-75.0, 60.0)] {
+            let turned = spot_rotation(position, target, Vec3::ZERO, yaw, pitch, None);
+            let (y2, p2) = aim_offsets(base, turned * Vec3::NEG_Z);
+            assert!((y2 - yaw).abs() < 1e-3 && (p2 - pitch).abs() < 1e-3, "{yaw} {pitch}: {y2} {p2}");
+        }
+        for (heading, elevation) in [(0.0, 0.0), (90.0, -30.0), (250.0, 45.0)] {
+            let fixed = spot_rotation(position, None, Vec3::ZERO, 0.0, 0.0, Some((heading, elevation)));
+            let (h2, e2) = heading_elevation(fixed * Vec3::NEG_Z);
+            assert!(
+                (h2 - heading).abs() < 1e-3 && (e2 - elevation).abs() < 1e-3,
+                "{heading} {elevation}"
+            );
+        }
+        assert!((fov_from(2.0, 2.0).to_degrees() - 90.0).abs() < 1e-3);
+        assert!((fov_from(0.0, 1.0).to_degrees() - 170.0).abs() < 1e-3);
+        assert!((fov_from(10.0, 0.0).to_degrees() - 1.0).abs() < 1e-3);
     }
 
     #[test]

@@ -874,3 +874,5 @@ notecard-lsl-demo =
     ```
 
 my-lights-color = Colour
+
+my-lights-beacons-help = A dot in each light's colour where it is, even with this window closed. A click on a dot selects the light; a right click offers to edit it.

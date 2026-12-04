@@ -38,7 +38,7 @@ use super::{CullView, Scene};
 use crate::world::World;
 use aurora_render::projector_shadows::MAX_PROJECTOR_SHADOWS;
 use aurora_render::{PointLight, Projector, Renderer, SpotShadow};
-use glam::Vec3;
+use glam::{Quat, Vec3};
 use std::time::Instant;
 use uuid::Uuid;
 
@@ -90,6 +90,19 @@ pub enum LightKey {
 /// follows it as it moves (rt_shadows.rs `traced_lights`), and past the
 /// 2^24 of `emitter_key`, so no face is taken for its prim.
 const MINE_SOURCE_ID: u32 = 1 << 31;
+/// Where a lit My Light is this frame (`Scene::my_light_poses`).
+#[derive(Debug, Clone, Copy)]
+pub struct MyLightPose {
+    /// Its place in `world.my_lights.lights.lights`.
+    pub index: usize,
+    pub position: Vec3,
+    /// The joint a follow light is placed around (position, rotation).
+    pub follow: Option<(Vec3, Quat)>,
+    /// A spot's rotation (its -Z is the beam), and the one it would have
+    /// with no aim offsets.
+    pub rotation: Option<Quat>,
+    pub aim_base: Option<Quat>,
+}
 
 /// A light that may enter the frame's list.
 #[derive(Debug, Clone, Copy)]
@@ -424,7 +437,9 @@ impl Scene {
     /// joint of our avatar, a fixed one where it was placed while its home
     /// region is loaded; a spot aimed by `my_lights::spot_rotation`, its
     /// frustum that of a 0.01 m prim projector, as KStorm's light object.
-    fn my_light_candidates(&self, world: &World, view: &LightView, now: Instant, out: &mut Vec<Candidate>) {
+    /// Where each lit My Light is this frame and where its spot points:
+    /// shared by the frame's lights, their beacons and their handles.
+    pub fn my_light_poses(&self, world: &World, now: Instant) -> Vec<MyLightPose> {
         use crate::world::my_lights::{self, Placement};
         let agent = world.agent_id;
         let avatar = world
@@ -436,10 +451,12 @@ impl Scene {
                 .or_else(|| self.joint_frame(world, &agent, my_lights::FALLBACK_JOINT, now))
         };
         let grid = world.main_region.and_then(|h| world.grid_of(h)).unwrap_or_default();
+        let mut poses = Vec::new();
         for (n, light) in world.my_lights.lights.lights.iter().enumerate().take(usize::from(u16::MAX)) {
             if !light.lit() {
                 continue;
             }
+            let mut follow = None;
             let (position, fallback) = match &light.placement {
                 Placement::Follow {
                     joint: name,
@@ -450,6 +467,7 @@ impl Scene {
                     let Some((at, turn)) = joint(name) else {
                         continue;
                     };
+                    follow = Some((at, turn));
                     (my_lights::follow_position(at, turn, *distance, *height, *azimuth), at)
                 }
                 Placement::Fixed {
@@ -472,6 +490,27 @@ impl Scene {
                     (my_lights::fixed_position(origin, *base, *offset), avatar_at)
                 }
             };
+            let spot = light.spot.as_ref().map(|spot| {
+                let target = self.joint_frame(world, &agent, &spot.aim_joint, now).map(|(at, _)| at);
+                let aim = |yaw, pitch| my_lights::spot_rotation(position, target, fallback, yaw, pitch, light.fixed_aim());
+                (aim(spot.aim_yaw, spot.aim_pitch), aim(0.0, 0.0))
+            });
+            poses.push(MyLightPose {
+                index: n,
+                position,
+                follow,
+                rotation: spot.map(|s| s.0),
+                aim_base: spot.map(|s| s.1),
+            });
+        }
+        poses
+    }
+
+    fn my_light_candidates(&self, world: &World, view: &LightView, now: Instant, out: &mut Vec<Candidate>) {
+        use crate::world::my_lights;
+        for pose in self.my_light_poses(world, now) {
+            let (n, position) = (pose.index, pose.position);
+            let light = &world.my_lights.lights.lights[n];
             let (radius, falloff) = my_lights::reach_and_falloff(light.radius, light.falloff);
             let dist = light_dist(position, radius / 1.5, view.eye);
             let color = my_lights::linear_color(light.color, light.intensity);
@@ -480,9 +519,7 @@ impl Scene {
             }
             let mut projector = None;
             let mut texture = None;
-            if let Some(spot) = &light.spot {
-                let target = self.joint_frame(world, &agent, &spot.aim_joint, now).map(|(at, _)| at);
-                let rotation = my_lights::spot_rotation(position, target, fallback, spot.aim_yaw, spot.aim_pitch, light.fixed_aim());
+            if let (Some(spot), Some(rotation)) = (&light.spot, pose.rotation) {
                 let params = Vec3::new(spot.fov, spot.focus, spot.ambiance);
                 texture = Some(spot.texture.unwrap_or(aurora_prim::te::BLANK_TEXTURE));
                 projector = Some(Projector::new(
