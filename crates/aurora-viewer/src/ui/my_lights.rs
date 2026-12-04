@@ -21,7 +21,7 @@
 use super::widgets::{self, ActionKind, Floater};
 use crate::theme::Palette;
 use crate::world::World;
-use crate::world::my_lights::{self, MAX_BOOST, MAX_FIXED_OFFSET, MIN_BOOST, MyLight, Placement, Spot};
+use crate::world::my_lights::{self, MAX_FIXED_OFFSET, MAX_INTENSITY, MyLight, Placement, Spot};
 use egui::{RichText, Vec2};
 use glam::Vec3;
 use uuid::Uuid;
@@ -112,6 +112,47 @@ pub fn after_delete(len_before: usize, index: usize) -> Option<usize> {
     } else {
         Some(index - 1)
     }
+}
+
+/// The intensity slider's travel (0..1) for an intensity and back:
+/// quadratic, so a prim light's range (0..1) takes the first half of the
+/// travel and the brighter one (1..`MAX_INTENSITY`) the second.
+pub fn intensity_travel(intensity: f32) -> f32 {
+    (intensity.clamp(0.0, MAX_INTENSITY) / MAX_INTENSITY).sqrt()
+}
+
+pub fn intensity_at(travel: f32) -> f32 {
+    MAX_INTENSITY * travel.clamp(0.0, 1.0).powi(2)
+}
+
+/// The Intensity row: the environment sliders' look, moved along
+/// [`intensity_travel`] and showing and taking the intensity itself.
+fn intensity_slider(ui: &mut egui::Ui, p: &Palette, intensity: &mut f32) -> egui::Response {
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(130.0, 18.0), egui::Sense::hover());
+        ui.painter().text(
+            rect.left_center(),
+            egui::Align2::LEFT_CENTER,
+            aurora_i18n::tr!("my-lights-intensity"),
+            egui::FontId::proportional(12.0),
+            p.ink,
+        );
+        let mut travel = intensity_travel(*intensity);
+        let response = ui.add(widgets::restricted_number(
+            egui::Slider::new(&mut travel, 0.0..=1.0)
+                .custom_formatter(|t, _| format!("{:.2}", intensity_at(t as f32)))
+                .custom_parser(|text| aurora_i18n::parse_number(text).map(|i| f64::from(intensity_travel(i as f32))))
+                .clamping(egui::SliderClamping::Always)
+                .trailing_fill(true),
+            widgets::TextPolicy::Decimal,
+        ));
+        if response.changed() {
+            // two decimals, as the other sliders
+            *intensity = (intensity_at(travel) * 100.0).round() / 100.0;
+        }
+        response
+    })
+    .inner
 }
 
 fn srgb_bytes(c: [f32; 3]) -> [u8; 4] {
@@ -268,12 +309,10 @@ impl MyLightsUi {
                 light.color = srgb_floats(c);
             }
         });
-        slider(ui, p, aurora_i18n::tr!("my-lights-intensity"), &mut light.intensity, 0.0..=1.0);
+        intensity_slider(ui, p, &mut light.intensity).on_hover_text(aurora_i18n::tr!("my-lights-intensity-help"));
         slider(ui, p, aurora_i18n::tr!("my-lights-radius"), &mut light.radius, 0.1..=20.0);
         slider(ui, p, aurora_i18n::tr!("my-lights-softness"), &mut light.falloff, 0.0..=2.0)
             .on_hover_text(aurora_i18n::tr!("my-lights-softness-help"));
-        slider(ui, p, aurora_i18n::tr!("my-lights-boost"), &mut light.boost, MIN_BOOST..=MAX_BOOST)
-            .on_hover_text(aurora_i18n::tr!("my-lights-boost-help"));
 
         widgets::collapsing(ui, p, "my_lights_placement", aurora_i18n::tr!("my-lights-placement"), true, |ui| {
             placement(ui, p, light, here.as_ref(), camera);
@@ -529,6 +568,17 @@ mod tests {
         assert_eq!(after_delete(3, 0), Some(0));
         assert_eq!(after_delete(3, 1), Some(1));
         assert_eq!(after_delete(3, 2), Some(1));
+    }
+
+    #[test]
+    fn the_intensity_slider_gives_a_prim_lights_range_its_first_half() {
+        assert_eq!(intensity_travel(0.0), 0.0);
+        assert!((intensity_travel(1.0) - 0.5).abs() < 1e-6);
+        assert_eq!(intensity_travel(MAX_INTENSITY), 1.0);
+        assert_eq!(intensity_travel(99.0), 1.0);
+        for i in [0.0, 0.25, 0.6, 1.0, 2.5, 4.0] {
+            assert!((intensity_at(intensity_travel(i)) - i).abs() < 1e-5, "{i}");
+        }
     }
 
     #[test]

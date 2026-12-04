@@ -41,10 +41,11 @@ pub const FILE: &str = "my_lights.json";
 /// A fixed light's offset from its base location, per axis (m):
 /// ASLightRig::MAX_FIXED_OFFSET.
 pub const MAX_FIXED_OFFSET: f32 = 10.0;
-/// Boost range, a multiplier on top of the intensity: ASLightRig's
-/// MIN_BOOST and MAX_BOOST.
-pub const MIN_BOOST: f32 = 1.0;
-pub const MAX_BOOST: f32 = 4.0;
+/// A light's brightest intensity: four times a prim light's 1. KStorm
+/// splits it into an intensity (0..1) and a boost (1..4, ASLightRig's
+/// MIN_BOOST and MAX_BOOST) that only ever multiply each other; Aurora
+/// keeps their product, one value.
+pub const MAX_INTENSITY: f32 = 4.0;
 /// My Lights the frame keeps at most, within its 64 lights, so a rig never
 /// starves the prim lights of a busy place (design decision D4).
 pub const MAX_IN_FRAME: usize = 8;
@@ -150,13 +151,12 @@ pub struct MyLight {
     pub placement: Placement,
     /// sRGB, 0..1, as the colour picker gives it.
     pub color: [f32; 3],
-    /// 0..1, as a prim light's.
+    /// 0..`MAX_INTENSITY`: up to 1 a prim light's, beyond it brighter
+    /// than a prim light may be.
     pub intensity: f32,
     /// Metres, as a prim light's.
     pub radius: f32,
     pub falloff: f32,
-    /// `MIN_BOOST`..`MAX_BOOST`, on top of the intensity.
-    pub boost: f32,
     pub spot: Option<Spot>,
 }
 
@@ -173,7 +173,6 @@ impl Default for MyLight {
             intensity: 1.0,
             radius: 5.0,
             falloff: 1.0,
-            boost: 1.0,
             spot: None,
         }
     }
@@ -249,7 +248,7 @@ impl Store {
     /// aside (`tolerant::backup`) and the lights start empty.
     pub fn load(path: &std::path::Path) -> Self {
         let lights = match std::fs::read(path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+            Ok(bytes) => serde_json::from_slice(&bytes).and_then(from_stored).unwrap_or_else(|error| {
                 log::warn!("Cannot read My Lights: {error}");
                 crate::tolerant::backup(path);
                 MyLights::default()
@@ -419,18 +418,45 @@ pub fn spot_rotation(
     (base * offset).normalize()
 }
 
-/// The frame light's linear colour, premultiplied by intensity and boost:
-/// the colour picker's sRGB made linear as a prim light's
+/// The lights of a stored file. A file written before intensity and boost
+/// became one value keeps its brightness: each light's boost (1..4) is
+/// folded into its intensity (0..1) and dropped.
+pub fn from_stored(mut value: serde_json::Value) -> serde_json::Result<MyLights> {
+    if let Some(lights) = value.get_mut("lights").and_then(serde_json::Value::as_array_mut) {
+        for light in lights.iter_mut().filter_map(serde_json::Value::as_object_mut) {
+            let Some(boost) = light.remove("boost") else {
+                continue;
+            };
+            let boost = boost.as_f64().filter(|b| b.is_finite()).unwrap_or(1.0).clamp(1.0, 4.0);
+            let intensity = light
+                .get("intensity")
+                .and_then(serde_json::Value::as_f64)
+                .filter(|i| i.is_finite())
+                .unwrap_or(1.0)
+                .clamp(0.0, 1.0);
+            light.insert("intensity".to_owned(), serde_json::Value::from(intensity * boost));
+        }
+    }
+    serde_json::from_value(value)
+}
+
+/// The frame light's linear colour, premultiplied by its intensity: the
+/// colour picker's sRGB made linear as a prim light's
 /// (LLVOVolume::setLightSRGBColor), times its intensity and the 3.25 of
 /// the PBR punctual intensity that `scene::lights` gives prim lights
-/// (pipeline.cpp, multiPointLightF). Not clamped at 1: the boost is a
-/// brightness beyond what a prim light may have.
-pub fn linear_color(srgb: [f32; 3], intensity: f32, boost: f32) -> Vec3 {
+/// (pipeline.cpp, multiPointLightF). Not clamped at a prim light's 1: up
+/// to `MAX_INTENSITY`.
+pub fn linear_color(srgb: [f32; 3], intensity: f32) -> Vec3 {
     let linear = srgb.map(|c| {
         let c = c.clamp(0.0, 1.0);
         if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
     });
-    Vec3::from(linear) * intensity.clamp(0.0, 1.0) * boost.clamp(MIN_BOOST, MAX_BOOST) * 3.25
+    let intensity = if intensity.is_finite() {
+        intensity.clamp(0.0, MAX_INTENSITY)
+    } else {
+        0.0
+    };
+    Vec3::from(linear) * intensity * 3.25
 }
 
 /// A light's reach and falloff in the frame: a prim light's, 1.5 times its
@@ -579,17 +605,38 @@ mod tests {
     }
 
     #[test]
-    fn the_colour_matches_a_prim_light_and_the_boost_goes_beyond_it() {
-        let white = linear_color([1.0; 3], 1.0, 1.0);
+    fn the_colour_matches_a_prim_light_and_the_intensity_goes_beyond_it() {
+        let white = linear_color([1.0; 3], 1.0);
         assert!(close(white, Vec3::splat(3.25)));
         // mid grey in sRGB is about 0.214 linear
-        let grey = linear_color([0.5; 3], 1.0, 1.0);
+        let grey = linear_color([0.5; 3], 1.0);
         assert!((grey.x / 3.25 - 0.214).abs() < 1e-3);
-        let boosted = linear_color([1.0; 3], 0.5, 4.0);
-        assert!(close(boosted, Vec3::splat(6.5)));
-        // the boost stays within 1 to 4
-        assert!(close(linear_color([1.0; 3], 1.0, 9.0), Vec3::splat(13.0)));
-        assert!(close(linear_color([1.0; 3], 1.0, 0.0), Vec3::splat(3.25)));
+        assert!(close(linear_color([1.0; 3], 2.0), Vec3::splat(6.5)));
+        // the intensity stays within 0 to 4
+        assert!(close(linear_color([1.0; 3], 9.0), Vec3::splat(13.0)));
+        assert!(close(linear_color([1.0; 3], -1.0), Vec3::ZERO));
+        assert!(close(linear_color([1.0; 3], f32::NAN), Vec3::ZERO));
+    }
+
+    #[test]
+    fn a_stored_boost_is_folded_into_the_intensity() {
+        let json = serde_json::json!({"lights": [
+            {"name": "Boosted", "intensity": 0.5, "boost": 4.0},
+            {"name": "Boost alone", "boost": 2.0},
+            {"name": "Out of range", "intensity": 3.0, "boost": 9.0},
+            {"name": "Plain", "intensity": 0.7},
+        ]});
+        let lights = from_stored(json).expect("deserialize").lights;
+        let intensities: Vec<f32> = lights.iter().map(|l| l.intensity).collect();
+        assert_eq!(intensities, [2.0, 2.0, 4.0, 0.7]);
+        // a file written now reads back the same
+        let now = MyLights {
+            lights: lights.clone(),
+            ..MyLights::default()
+        };
+        let again = from_stored(serde_json::to_value(&now).expect("serialize")).expect("deserialize");
+        assert_eq!(again, now);
+        assert!(from_stored(serde_json::json!({"lights": "none"})).is_err());
     }
 
     #[test]

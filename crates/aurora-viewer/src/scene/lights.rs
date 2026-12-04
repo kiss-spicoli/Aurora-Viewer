@@ -474,7 +474,7 @@ impl Scene {
             };
             let (radius, falloff) = my_lights::reach_and_falloff(light.radius, light.falloff);
             let dist = light_dist(position, radius / 1.5, view.eye);
-            let color = my_lights::linear_color(light.color, light.intensity, light.boost);
+            let color = my_lights::linear_color(light.color, light.intensity);
             if dist >= view.range || color.length_squared() < 0.001 {
                 continue;
             }
