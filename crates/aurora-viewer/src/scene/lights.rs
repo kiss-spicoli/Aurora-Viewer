@@ -6,6 +6,12 @@
 //   newview/pipeline.cpp
 //     Copyright (C) 2010-2011, Linden Research, Inc.
 //     originally LGPL 2.1 only
+// and from the AyaneStorm and KStorm viewer sources (indra/, both built on
+// Firestorm):
+//   newview/aslightrig.cpp, newview/aslightrig.h
+//     no copyright line in its header: written by chanayane (AyaneStorm),
+//     extended by Kissmy Spicoli (KStorm)
+//     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code

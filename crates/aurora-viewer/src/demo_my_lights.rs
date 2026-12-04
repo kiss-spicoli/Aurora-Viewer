@@ -5,7 +5,11 @@
 //!   the chest, and a fixed spot on the ground through a patterned texture;
 //! - `only`: the same with Only My Lights (no prim or worn light; with
 //!   `AURORA_DEMO_PROJECTOR` its lights go dark);
-//! - `off`: the master switch off, the image without them, to compare.
+//! - `off`: the master switch off, the image without them, to compare;
+//! - `key`, `rim`, `floor`: that light alone, seen from the side;
+//! - `plaza`, `plaza-off`: the floor spot alone on the plaza's bare floor
+//!   (no rug), on and with the master switch off, the same view, so the
+//!   pool on a dark floor can be measured.
 //!
 //! The lights are set for the session only: nothing is saved to the
 //! account's `my_lights.json`, nor to the shared settings.
@@ -100,11 +104,11 @@ pub fn lights(mode: &str, at: Vec3, yaw: f32, region: u64, name: &str, origin: (
     let lights = match mode {
         "key" => vec![key],
         "rim" => vec![rim],
-        "floor" => vec![floor],
+        "floor" | "plaza" | "plaza-off" => vec![floor],
         _ => vec![key, rim, floor],
     };
     MyLights {
-        master: mode != "off",
+        master: mode != "off" && mode != "plaza-off",
         only_mine: mode == "only",
         beacons: false,
         lights,
@@ -114,11 +118,15 @@ pub fn lights(mode: &str, at: Vec3, yaw: f32, region: u64, name: &str, origin: (
 /// A pale rug on the plaza under the floor spot, as KStorm's reference
 /// image has: the plaza's dark floor shows a spot's pool too faintly to
 /// judge it.
-pub fn rug(at: Vec3, yaw: f32) -> NetEvent {
+/// None on the bare plaza (`plaza`, `plaza-off`).
+pub fn rug(mode: &str, at: Vec3, yaw: f32) -> Option<NetEvent> {
+    if mode.starts_with("plaza") {
+        return None;
+    }
     let front = Vec3::new(yaw.cos(), yaw.sin(), 0.0);
     let ground = at + front * 2.0;
     let pos = Vec3::new(ground.x, ground.y, floor_at(ground.x, ground.y) + 0.01);
-    NetEvent::ObjectUpdates {
+    Some(NetEvent::ObjectUpdates {
         handle: HANDLE,
         objects: vec![prim(
             68400,
@@ -130,12 +138,12 @@ pub fn rug(at: Vec3, yaw: f32) -> NetEvent {
             Default::default(),
             "",
         )],
-    }
+    })
 }
 
 /// A mode that shows one light alone.
 pub fn single(mode: &str) -> bool {
-    matches!(mode, "key" | "rim" | "floor")
+    matches!(mode, "key" | "rim" | "floor" | "plaza" | "plaza-off")
 }
 
 /// The camera: 4 m in front of the avatar, a little above its head, so the

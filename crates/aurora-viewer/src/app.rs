@@ -9183,7 +9183,9 @@ impl App {
             let grid = self.world.grid_of(region).unwrap_or_default();
             let (at, yaw) = (self.world.agent.position, self.world.agent.yaw);
             self.world.my_lights.lights = crate::demo::my_lights::lights(&mode, at, yaw, region, &name, origin, &grid);
-            self.world.apply(crate::demo::my_lights::rug(at, yaw));
+            if let Some(rug) = crate::demo::my_lights::rug(&mode, at, yaw) {
+                self.world.apply(rug);
+            }
             let (eye, target) = crate::demo::my_lights::view(&mode, at, yaw);
             self.camera.set_view(eye, target, &mut self.world.agent, &self.settings.camera);
             log::info!("demo My Lights: {mode}, {} lights", self.world.my_lights.lights.lights.len());
