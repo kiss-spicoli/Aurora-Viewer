@@ -124,12 +124,17 @@ fn srgb_floats(c: [u8; 4]) -> [f32; 3] {
 }
 
 impl MyLightsUi {
+    /// Selects a light, as a click on its row (the demo's window).
+    pub fn select(&mut self, id: Option<Uuid>) {
+        self.selected = id;
+    }
+
     pub fn show(&mut self, ctx: &egui::Context, p: &Palette, world: &mut World, open: &mut bool, camera: &CameraSpot) {
         if !*open {
             return;
         }
         let screen = ctx.content_rect();
-        let pos = egui::Pos2::new((screen.width() - 460.0).max(0.0) * 0.5, 90.0);
+        let pos = egui::Pos2::new((screen.width() - 460.0 - 24.0).max(0.0), 90.0);
         let mut floater = Floater::new(WINDOW, aurora_i18n::tr!("my-lights-title"), pos, Vec2::new(460.0, 640.0));
         floater.min_size = Vec2::new(380.0, 320.0);
         floater.show(ctx, p, open, |ui| {

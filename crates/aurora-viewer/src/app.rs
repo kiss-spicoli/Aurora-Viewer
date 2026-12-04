@@ -9193,6 +9193,10 @@ impl App {
             let (eye, target) = crate::demo::my_lights::view(&mode, at, yaw);
             self.camera.set_view(eye, target, &mut self.world.agent, &self.settings.camera);
             log::info!("demo My Lights: {mode}, {} lights", self.world.my_lights.lights.lights.len());
+            if crate::demo::my_lights::window() {
+                self.panels.my_lights = true;
+                self.my_lights_ui.select(self.world.my_lights.lights.lights.first().map(|l| l.id));
+            }
         }
         // where the follow lights are, against the avatar and its facing,
         // when the lights are set and when the capture is near

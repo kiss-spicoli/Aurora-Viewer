@@ -25,6 +25,12 @@ pub fn mode() -> Option<String> {
     std::env::var("AURORA_DEMO_MY_LIGHTS").ok().filter(|m| !m.is_empty() && m != "0")
 }
 
+/// AURORA_DEMO_MY_LIGHTS_WINDOW=1: the My Lights window opens with the
+/// scenario's first light selected.
+pub fn window() -> bool {
+    std::env::var("AURORA_DEMO_MY_LIGHTS_WINDOW").is_ok_and(|v| v == "1")
+}
+
 /// A low sun behind the camera's left, so the scene is dim enough for the
 /// lights to read (the sky keeps its own sun; `AURORA_DEMO_SUN` wins).
 pub fn sun() -> Option<Vec3> {
