@@ -1257,6 +1257,7 @@ pub struct App {
     people_map_ui: ui::minimap::MiniMap,
     worldmap_ui: ui::worldmap::WorldMapUi,
     region_tracker_ui: ui::region_tracker::RegionTrackerUi,
+    my_lights_ui: ui::my_lights::MyLightsUi,
     map_tiles: ui::map_tiles::MapTiles,
     options_ui: ui::options::OptionsUi,
     grids_ui: ui::grids::Manager,
@@ -2657,6 +2658,7 @@ impl App {
             people_map_ui: Default::default(),
             worldmap_ui: Default::default(),
             region_tracker_ui: Default::default(),
+            my_lights_ui: Default::default(),
             map_tiles: ui::map_tiles::MapTiles::new(),
             options_ui: Default::default(),
             grids_ui: Default::default(),
@@ -9182,7 +9184,9 @@ impl App {
             let name = self.world.regions.get(&region).map(|r| r.name.clone()).unwrap_or_default();
             let grid = self.world.grid_of(region).unwrap_or_default();
             let (at, yaw) = (self.world.agent.position, self.world.agent.yaw);
-            self.world.my_lights.lights = crate::demo::my_lights::lights(&mode, at, yaw, region, &name, origin, &grid);
+            self.world
+                .my_lights
+                .set_session(crate::demo::my_lights::lights(&mode, at, yaw, region, &name, origin, &grid));
             if let Some(rug) = crate::demo::my_lights::rug(&mode, at, yaw) {
                 self.world.apply(rug);
             }
@@ -23425,6 +23429,13 @@ impl App {
                 if self.settings.region_tracker_sort != tracker_sort {
                     self.settings.save();
                 }
+                let camera_spot = ui::my_lights::CameraSpot {
+                    eye: self.camera.position,
+                    focus: Some(self.camera.target),
+                };
+                self.my_lights_ui
+                    .show(&ctx, &p, &mut self.world, &mut self.panels.my_lights, &camera_spot);
+                self.world.my_lights.save_changes();
                 for wa in wm {
                     match wa {
                         ui::worldmap::WorldMapAction::TrackRegion(name) => {

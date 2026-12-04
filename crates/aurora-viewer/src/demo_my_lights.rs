@@ -41,9 +41,9 @@ pub fn lights(mode: &str, at: Vec3, yaw: f32, region: u64, name: &str, origin: (
     let key = MyLight {
         name: "Key".to_owned(),
         color: [1.0, 0.92, 0.8],
-        radius: 6.0,
-        falloff: 0.6,
-        boost: 1.5,
+        intensity: 0.6,
+        radius: 4.0,
+        falloff: 1.0,
         placement: Placement::Follow {
             joint: "mChest".to_owned(),
             distance: 1.6,
@@ -60,9 +60,9 @@ pub fn lights(mode: &str, at: Vec3, yaw: f32, region: u64, name: &str, origin: (
     let rim = MyLight {
         name: "Rim".to_owned(),
         color: [0.55, 0.7, 1.0],
-        radius: 3.0,
-        falloff: 0.8,
-        boost: 2.0,
+        intensity: 0.5,
+        radius: 1.5,
+        falloff: 1.0,
         placement: Placement::Follow {
             joint: "mChest".to_owned(),
             distance: 0.8,

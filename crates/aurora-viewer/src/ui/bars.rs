@@ -1817,6 +1817,17 @@ fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusIn
         ) {
             super::widgets::toggle_floater(ui.ctx(), super::second_camera::WINDOW, &mut panels.second_camera);
         }
+        // My Lights, after KStorm's (its Photo menu: lights for this viewer)
+        menu::identified(ui, "toolbar-command-my-lights", |ui| {
+            flip_window(
+                ui,
+                p,
+                "bulb-filled",
+                aurora_i18n::tr!("toolbar-command-my-lights"),
+                super::my_lights::WINDOW,
+                &mut panels.my_lights,
+            )
+        });
     });
     menu::command(ui, p, "common-build").submenu("box", aurora_i18n::tr!("common-build"), true, |ui| {
         build_menu(
@@ -3186,6 +3197,7 @@ pub fn run_command(ctx: &egui::Context, cmd: &str, panels: &mut Panels) -> BarAc
         "minimap" => panels.minimap = !panels.minimap,
         "worldmap" => toggle("worldmap", &mut panels.world_map),
         "regiontracker" => toggle(super::region_tracker::WINDOW, &mut panels.region_tracker),
+        "my_lights" => toggle(super::my_lights::WINDOW, &mut panels.my_lights),
         "places" => toggle("places", &mut panels.places),
         "search" => toggle(super::search::WINDOW, &mut panels.search),
         "areasearch" => toggle(super::area_search::WINDOW, &mut panels.area_search),
@@ -3349,6 +3361,7 @@ fn command_active(cmd: &str, panels: &Panels, flying: bool, seated: bool, mousel
         "group_titles" => panels.group_titles,
         "wearable_favorites" => panels.wearable_favorites,
         "regiontracker" => panels.region_tracker,
+        "my_lights" => panels.my_lights,
         "gridstatus" => panels.grid_status,
         "avatar_align" => panels.avatar_align,
         "webbrowser" => panels.web_browser,

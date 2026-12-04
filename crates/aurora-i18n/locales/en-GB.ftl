@@ -872,3 +872,5 @@ notecard-lsl-demo =
     { "    }" }
     { "}" }
     ```
+
+my-lights-color = Colour

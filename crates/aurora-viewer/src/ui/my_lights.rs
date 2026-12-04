@@ -1,0 +1,536 @@
+// Original copyright notices of the code this file ports or follows, from the
+// AyaneStorm and KStorm viewer sources (indra/, both built on Firestorm):
+//   newview/asfloatermylights.cpp, newview/asfloatermylights.h,
+//   newview/skins/default/xui/en/floater_as_my_lights.xml
+//     no copyright line in its header: written by chanayane (AyaneStorm),
+//     extended by Kissmy Spicoli (KStorm)
+//     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
+// Translated to Rust and modified by the Aurora Viewer contributors from
+// December 2026 on (dates in the Git history). LGPL 2.1 code is distributed
+// here under GPL-3.0-or-later.
+// See NOTICE.md.
+
+//! The My Lights window: KStorm's ASFloaterMyLights (floater_as_my_lights.xml)
+//! in the Aurora style, its sections in the same order: the switches of the
+//! whole set, the list, the selected light, where it is, and its spot. It
+//! only edits `world::my_lights`; the lights' logic stays there, and every
+//! change is saved by its store. Left out until their own parts land:
+//! presets, the projector texture, the backend choice (Aurora has one path),
+//! and KStorm's dark, eye, background, freeze and poser controls.
+
+use super::widgets::{self, ActionKind, Floater};
+use crate::theme::Palette;
+use crate::world::World;
+use crate::world::my_lights::{self, MAX_BOOST, MAX_FIXED_OFFSET, MIN_BOOST, MyLight, Placement, Spot};
+use egui::{RichText, Vec2};
+use glam::Vec3;
+use uuid::Uuid;
+
+pub const WINDOW: &str = "my_lights";
+
+/// The joints a spot aims at, as KStorm's aim list (ks_light_aim_joint),
+/// with their label keys.
+const AIM_JOINTS: [(&str, &str); 13] = [
+    ("mNeck", "my-lights-joint-neck"),
+    ("mHead", "my-lights-joint-head"),
+    ("mChest", "my-lights-joint-chest"),
+    ("mTorso", "my-lights-joint-torso"),
+    ("mPelvis", "my-lights-joint-pelvis"),
+    ("mShoulderLeft", "my-lights-joint-shoulder-left"),
+    ("mShoulderRight", "my-lights-joint-shoulder-right"),
+    ("mWristLeft", "my-lights-joint-hand-left"),
+    ("mWristRight", "my-lights-joint-hand-right"),
+    ("mKneeLeft", "my-lights-joint-knee-left"),
+    ("mKneeRight", "my-lights-joint-knee-right"),
+    ("mFootLeft", "my-lights-joint-foot-left"),
+    ("mFootRight", "my-lights-joint-foot-right"),
+];
+
+/// A follow light's presets (ASFloaterMyLights::onPresetHead, onPresetChest,
+/// onPresetBack): joint, distance, height, azimuth.
+const PRESETS: [(&str, &str, f32, f32, f32); 3] = [
+    ("my-lights-preset-head", "mHead", 0.4, 0.0, 0.0),
+    ("my-lights-preset-chest", "mChest", 0.5, 0.0, 0.0),
+    ("my-lights-preset-back", "mChest", 0.5, 0.0, 180.0),
+];
+
+/// Which lights the list shows.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum Shown {
+    /// The lights that can shine here: the follow ones and the fixed ones
+    /// of a loaded region.
+    #[default]
+    Here,
+    All,
+}
+
+/// What a delete asks to confirm.
+#[derive(Clone, PartialEq)]
+enum Confirm {
+    Delete(Uuid),
+    ClearHere,
+    ClearAway,
+}
+
+/// Where the camera is, for the Fixed placement's buttons (render space).
+pub struct CameraSpot {
+    pub eye: Vec3,
+    pub focus: Option<Vec3>,
+}
+
+#[derive(Default)]
+pub struct MyLightsUi {
+    selected: Option<Uuid>,
+    shown: Shown,
+    confirm: Option<Confirm>,
+}
+
+/// Where a light is, for the list: here, away in a region not loaded, or
+/// in a region loaded under another name or grid.
+fn away_region(world: &World, light: &MyLight) -> Option<String> {
+    match &light.placement {
+        Placement::Follow { .. } => None,
+        Placement::Fixed { region_name, grid, .. } => {
+            let current_grid = world.main_region.and_then(|r| world.grid_of(r)).unwrap_or_default();
+            let loaded = world
+                .regions
+                .values()
+                .any(|r| my_lights::home_loaded(region_name, grid, Some(&r.name), &current_grid));
+            (!loaded).then(|| region_name.clone())
+        }
+    }
+}
+
+/// The next light to select once `index` is deleted: the one after it, or
+/// the one before when it was the last (KStorm selected the first, which
+/// moved the selection far from where the user was working).
+pub fn after_delete(len_before: usize, index: usize) -> Option<usize> {
+    if len_before <= 1 {
+        None
+    } else if index + 1 < len_before {
+        Some(index)
+    } else {
+        Some(index - 1)
+    }
+}
+
+fn srgb_bytes(c: [f32; 3]) -> [u8; 4] {
+    let b = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    [b(c[0]), b(c[1]), b(c[2]), 255]
+}
+
+fn srgb_floats(c: [u8; 4]) -> [f32; 3] {
+    [c[0], c[1], c[2]].map(|v| f32::from(v) / 255.0)
+}
+
+impl MyLightsUi {
+    pub fn show(&mut self, ctx: &egui::Context, p: &Palette, world: &mut World, open: &mut bool, camera: &CameraSpot) {
+        if !*open {
+            return;
+        }
+        let screen = ctx.content_rect();
+        let pos = egui::Pos2::new((screen.width() - 460.0).max(0.0) * 0.5, 90.0);
+        let mut floater = Floater::new(WINDOW, aurora_i18n::tr!("my-lights-title"), pos, Vec2::new(460.0, 640.0));
+        floater.min_size = Vec2::new(380.0, 320.0);
+        floater.show(ctx, p, open, |ui| {
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                self.header(ui, p, world);
+                widgets::divider(ui, p);
+                self.list(ui, p, world);
+                widgets::divider(ui, p);
+                self.selected_light(ui, p, world, camera);
+            });
+        });
+        self.dialogs(ctx, p, world);
+    }
+
+    fn header(&mut self, ui: &mut egui::Ui, p: &Palette, world: &mut World) {
+        let set = &mut world.my_lights.lights;
+        widgets::switch_labeled(ui, p, &mut set.master, aurora_i18n::tr!("my-lights-master"))
+            .on_hover_text(aurora_i18n::tr!("my-lights-master-help"));
+        ui.add_enabled_ui(set.master, |ui| {
+            widgets::switch_labeled(ui, p, &mut set.only_mine, aurora_i18n::tr!("my-lights-only-mine"))
+                .on_hover_text(aurora_i18n::tr!("my-lights-only-mine-help"));
+        });
+    }
+
+    fn list(&mut self, ui: &mut egui::Ui, p: &Palette, world: &mut World) {
+        ui.horizontal(|ui| {
+            widgets::radio_value(ui, p, &mut self.shown, Shown::Here, aurora_i18n::tr!("my-lights-shown-here"));
+            widgets::radio_value(ui, p, &mut self.shown, Shown::All, aurora_i18n::tr!("my-lights-shown-all"));
+        });
+        let rows: Vec<(Uuid, String, Option<String>, bool)> = world
+            .my_lights
+            .lights
+            .lights
+            .iter()
+            .map(|l| (l.id, l.name.clone(), away_region(world, l), l.lit()))
+            .filter(|(_, _, away, _)| self.shown == Shown::All || away.is_none())
+            .collect();
+        egui::Frame::NONE.show(ui, |ui| {
+            ui.set_min_height(120.0);
+            if rows.is_empty() {
+                ui.label(RichText::new(aurora_i18n::tr!("my-lights-empty")).color(p.muted));
+            }
+            for (id, name, away, lit) in &rows {
+                let mut text = name.clone();
+                if !lit {
+                    text = aurora_i18n::tr!("my-lights-row-off", name = text).to_owned();
+                }
+                if let Some(region) = away {
+                    text = aurora_i18n::tr!("my-lights-row-away", name = text, region = region.clone()).to_owned();
+                }
+                if ui.selectable_label(self.selected == Some(*id), text).clicked() {
+                    self.selected = Some(*id);
+                }
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            let size = Vec2::new(0.0, 26.0);
+            if widgets::action_button(ui, p, "plus", aurora_i18n::tr!("common-add"), ActionKind::Flat, size).clicked() {
+                let n = world.my_lights.lights.lights.len() + 1;
+                let light = MyLight {
+                    name: aurora_i18n::tr!("my-lights-new-name", n = n as i64).to_owned(),
+                    ..MyLight::default()
+                };
+                self.selected = Some(light.id);
+                world.my_lights.lights.lights.push(light);
+            }
+            if let Some(id) = self.selected
+                && widgets::action_button(
+                    ui,
+                    p,
+                    "trash-filled",
+                    aurora_i18n::tr!("common-delete"),
+                    ActionKind::FlatDanger,
+                    size,
+                )
+                .clicked()
+            {
+                self.confirm = Some(Confirm::Delete(id));
+            }
+            if widgets::action_button(
+                ui,
+                p,
+                "trash-filled",
+                aurora_i18n::tr!("my-lights-clear-here"),
+                ActionKind::FlatDanger,
+                size,
+            )
+            .on_hover_text(aurora_i18n::tr!("my-lights-clear-here-help"))
+            .clicked()
+            {
+                self.confirm = Some(Confirm::ClearHere);
+            }
+            if widgets::action_button(
+                ui,
+                p,
+                "trash-filled",
+                aurora_i18n::tr!("my-lights-clear-away"),
+                ActionKind::FlatDanger,
+                size,
+            )
+            .on_hover_text(aurora_i18n::tr!("my-lights-clear-away-help"))
+            .clicked()
+            {
+                self.confirm = Some(Confirm::ClearAway);
+            }
+        });
+    }
+
+    fn selected_light(&mut self, ui: &mut egui::Ui, p: &Palette, world: &mut World, camera: &CameraSpot) {
+        let here = world.main_region.map(|r| {
+            let name = world.regions.get(&r).map(|reg| reg.name.clone()).unwrap_or_default();
+            (r, name, world.grid_of(r).unwrap_or_default(), world.main_origin())
+        });
+        let Some(light) = self
+            .selected
+            .and_then(|id| world.my_lights.lights.lights.iter_mut().find(|l| l.id == id))
+        else {
+            ui.label(RichText::new(aurora_i18n::tr!("my-lights-none-selected")).color(p.muted));
+            return;
+        };
+        let slider = super::environment::slider;
+        ui.horizontal(|ui| {
+            ui.label(aurora_i18n::tr!("my-lights-name"));
+            ui.add(egui::TextEdit::singleline(&mut light.name).desired_width(200.0).char_limit(63));
+        });
+        widgets::switch_labeled(ui, p, &mut light.on, aurora_i18n::tr!("my-lights-on"));
+        ui.horizontal(|ui| {
+            ui.label(aurora_i18n::tr!("my-lights-color"));
+            let mut c = srgb_bytes(light.color);
+            if widgets::color_button(ui, p, ("my_lights_color", light.id), &mut c, false).changed() {
+                light.color = srgb_floats(c);
+            }
+        });
+        slider(ui, p, aurora_i18n::tr!("my-lights-intensity"), &mut light.intensity, 0.0..=1.0);
+        slider(ui, p, aurora_i18n::tr!("my-lights-radius"), &mut light.radius, 0.1..=20.0);
+        slider(ui, p, aurora_i18n::tr!("my-lights-softness"), &mut light.falloff, 0.0..=2.0)
+            .on_hover_text(aurora_i18n::tr!("my-lights-softness-help"));
+        slider(ui, p, aurora_i18n::tr!("my-lights-boost"), &mut light.boost, MIN_BOOST..=MAX_BOOST)
+            .on_hover_text(aurora_i18n::tr!("my-lights-boost-help"));
+
+        widgets::collapsing(ui, p, "my_lights_placement", aurora_i18n::tr!("my-lights-placement"), true, |ui| {
+            placement(ui, p, light, here.as_ref(), camera);
+        });
+        widgets::collapsing(ui, p, "my_lights_spot", aurora_i18n::tr!("my-lights-spot"), true, |ui| {
+            spot(ui, p, light);
+        });
+    }
+
+    fn dialogs(&mut self, ctx: &egui::Context, p: &Palette, world: &mut World) {
+        let Some(what) = self.confirm.clone() else {
+            return;
+        };
+        let question = match &what {
+            Confirm::Delete(id) => {
+                let name = world
+                    .my_lights
+                    .lights
+                    .lights
+                    .iter()
+                    .find(|l| l.id == *id)
+                    .map(|l| l.name.clone())
+                    .unwrap_or_default();
+                aurora_i18n::tr!("my-lights-confirm-delete", name = name).to_owned()
+            }
+            Confirm::ClearHere => aurora_i18n::tr!("my-lights-confirm-clear-here").to_owned(),
+            Confirm::ClearAway => aurora_i18n::tr!("my-lights-confirm-clear-away").to_owned(),
+        };
+        let mut answer = None;
+        let modal = widgets::Modal::new(egui::Id::unique("my_lights_confirm")).show(ctx, |ui| {
+            ui.set_width(360.0);
+            ui.label(RichText::new(question).size(13.0).color(p.ink));
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                let size = Vec2::new(0.0, 26.0);
+                if widgets::action_button(ui, p, "check", aurora_i18n::tr!("common-yes"), ActionKind::Danger, size).clicked() {
+                    answer = Some(true);
+                }
+                if widgets::action_button(ui, p, "x", aurora_i18n::tr!("common-no"), ActionKind::Flat, size).clicked() {
+                    answer = Some(false);
+                }
+            });
+        });
+        if modal.should_close() && answer.is_none() {
+            answer = Some(false);
+        }
+        let Some(yes) = answer else {
+            return;
+        };
+        self.confirm = None;
+        if !yes {
+            return;
+        }
+        match what {
+            Confirm::Delete(id) => {
+                let lights = &mut world.my_lights.lights.lights;
+                if let Some(index) = lights.iter().position(|l| l.id == id) {
+                    let len = lights.len();
+                    lights.remove(index);
+                    self.selected = after_delete(len, index).and_then(|i| lights.get(i)).map(|l| l.id);
+                }
+            }
+            Confirm::ClearHere | Confirm::ClearAway => {
+                let away: Vec<bool> = world
+                    .my_lights
+                    .lights
+                    .lights
+                    .iter()
+                    .map(|l| away_region(world, l).is_some())
+                    .collect();
+                let keep_away = what == Confirm::ClearHere;
+                let mut flags = away.into_iter();
+                world
+                    .my_lights
+                    .lights
+                    .lights
+                    .retain(|_| flags.next().is_some_and(|a| a == keep_away));
+                if self
+                    .selected
+                    .is_some_and(|id| !world.my_lights.lights.lights.iter().any(|l| l.id == id))
+                {
+                    self.selected = None;
+                }
+            }
+        }
+    }
+}
+
+/// The light's placement: following a joint of our avatar, or fixed in the
+/// region (`here`: its handle, name, grid and corner). Only the chosen
+/// mode's rows show.
+fn placement(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    light: &mut MyLight,
+    here: Option<&(u64, String, String, Option<(u32, u32)>)>,
+    camera: &CameraSpot,
+) {
+    let slider = super::environment::slider;
+    let follow = matches!(light.placement, Placement::Follow { .. });
+    let mut want_follow = follow;
+    ui.horizontal(|ui| {
+        widgets::radio_value(ui, p, &mut want_follow, true, aurora_i18n::tr!("my-lights-follow"));
+        widgets::radio_value(ui, p, &mut want_follow, false, aurora_i18n::tr!("my-lights-fixed"));
+    });
+    // a light made fixed starts where the camera looks, or where it is
+    // (KStorm freezes it where it shines now: ASLightRig::makeFixedHere)
+    if want_follow != follow {
+        if want_follow {
+            light.placement = Placement::default();
+        } else if let Some((region, name, grid, Some(origin))) = here {
+            light.placement = my_lights::fixed_at(*region, name, grid, *origin, camera.focus.unwrap_or(camera.eye));
+        }
+    }
+    match &mut light.placement {
+        Placement::Follow {
+            joint,
+            distance,
+            height,
+            azimuth,
+        } => {
+            ui.horizontal_wrapped(|ui| {
+                for (key, j, d, h, a) in PRESETS {
+                    if widgets::action_button(ui, p, "user-filled", aurora_i18n::text(key), ActionKind::Flat, Vec2::new(0.0, 24.0))
+                        .clicked()
+                    {
+                        *joint = j.to_owned();
+                        (*distance, *height, *azimuth) = (d, h, a);
+                    }
+                }
+            });
+            slider(ui, p, aurora_i18n::tr!("my-lights-distance"), distance, 0.05..=3.0);
+            slider(ui, p, aurora_i18n::tr!("my-lights-height"), height, -2.0..=2.0);
+            slider(ui, p, aurora_i18n::tr!("my-lights-azimuth"), azimuth, 0.0..=359.9);
+        }
+        Placement::Fixed { region_name, .. } => {
+            ui.label(RichText::new(aurora_i18n::tr!("my-lights-fixed-in", region = region_name.clone())).color(p.muted));
+            let mut to = None;
+            ui.horizontal_wrapped(|ui| {
+                let size = Vec2::new(0.0, 24.0);
+                if widgets::action_button(
+                    ui,
+                    p,
+                    "camera-filled",
+                    aurora_i18n::tr!("my-lights-place-camera"),
+                    ActionKind::Flat,
+                    size,
+                )
+                .clicked()
+                {
+                    to = Some(camera.eye);
+                }
+                if let Some(focus) = camera.focus
+                    && widgets::action_button(ui, p, "focus-2", aurora_i18n::tr!("my-lights-place-focus"), ActionKind::Flat, size).clicked()
+                {
+                    to = Some(focus);
+                }
+            });
+            if let (Some(at), Some((region, name, grid, Some(origin)))) = (to, here) {
+                light.placement = my_lights::fixed_at(*region, name, grid, *origin, at);
+            }
+            if let Placement::Fixed { offset, .. } = &mut light.placement {
+                for (i, key) in ["my-lights-offset-x", "my-lights-offset-y", "my-lights-offset-z"]
+                    .into_iter()
+                    .enumerate()
+                {
+                    slider(ui, p, aurora_i18n::text(key), &mut offset[i], -MAX_FIXED_OFFSET..=MAX_FIXED_OFFSET);
+                }
+            }
+        }
+    }
+}
+
+/// The light's spot: on or off, what it aims at, and its cone. The rows
+/// stay visible and dimmed while the light is not a spot.
+fn spot(ui: &mut egui::Ui, p: &Palette, light: &mut MyLight) {
+    let slider = super::environment::slider;
+    let mut is_spot = light.spot.is_some();
+    if widgets::switch_labeled(ui, p, &mut is_spot, aurora_i18n::tr!("my-lights-spotlight")).changed() {
+        light.spot = is_spot.then(Spot::default);
+    }
+    let fixed_placement = matches!(light.placement, Placement::Fixed { .. });
+    let mut shown = light.spot.clone().unwrap_or_default();
+    ui.add_enabled_ui(is_spot, |ui| {
+        // "Fixed aim" is offered to a fixed light only (ks_light_aim_joint)
+        let current = if shown.aim_fixed && fixed_placement {
+            aurora_i18n::tr!("my-lights-aim-fixed").to_owned()
+        } else {
+            AIM_JOINTS
+                .iter()
+                .find(|(j, _)| *j == shown.aim_joint)
+                .map_or_else(|| shown.aim_joint.clone(), |(_, key)| aurora_i18n::text(key).to_owned())
+        };
+        ui.horizontal(|ui| {
+            ui.label(aurora_i18n::tr!("my-lights-aim-at"));
+            egui::ComboBox::from_id_salt("my_lights_aim")
+                .selected_text(current)
+                .show_ui(ui, |ui| {
+                    if fixed_placement
+                        && ui
+                            .selectable_label(shown.aim_fixed, aurora_i18n::tr!("my-lights-aim-fixed"))
+                            .clicked()
+                    {
+                        shown.aim_fixed = true;
+                    }
+                    for (joint, key) in AIM_JOINTS {
+                        let on = !shown.aim_fixed && shown.aim_joint == joint;
+                        if ui.selectable_label(on, aurora_i18n::text(key)).clicked() {
+                            shown.aim_fixed = false;
+                            shown.aim_joint = joint.to_owned();
+                        }
+                    }
+                });
+        });
+        if shown.aim_fixed && fixed_placement {
+            slider(
+                ui,
+                p,
+                aurora_i18n::tr!("my-lights-aim-heading"),
+                &mut shown.aim_heading,
+                0.0..=359.9,
+            );
+            slider(
+                ui,
+                p,
+                aurora_i18n::tr!("my-lights-aim-elevation"),
+                &mut shown.aim_elevation,
+                -90.0..=90.0,
+            );
+        } else {
+            slider(ui, p, aurora_i18n::tr!("my-lights-aim-yaw"), &mut shown.aim_yaw, -90.0..=90.0);
+            slider(ui, p, aurora_i18n::tr!("my-lights-aim-pitch"), &mut shown.aim_pitch, -90.0..=90.0);
+        }
+        let mut fov = shown.fov.to_degrees();
+        if slider(ui, p, aurora_i18n::tr!("my-lights-fov"), &mut fov, 1.0..=170.0).changed() {
+            shown.fov = fov.to_radians();
+        }
+        slider(ui, p, aurora_i18n::tr!("my-lights-focus"), &mut shown.focus, -20.0..=20.0);
+        slider(ui, p, aurora_i18n::tr!("my-lights-ambiance"), &mut shown.ambiance, 0.0..=1.0);
+    });
+    if is_spot && light.spot.as_ref() != Some(&shown) {
+        light.spot = Some(shown);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_delete_selects_the_next_light_or_the_one_before_the_last() {
+        assert_eq!(after_delete(1, 0), None);
+        assert_eq!(after_delete(3, 0), Some(0));
+        assert_eq!(after_delete(3, 1), Some(1));
+        assert_eq!(after_delete(3, 2), Some(1));
+    }
+
+    #[test]
+    fn colours_go_to_the_swatch_and_back() {
+        assert_eq!(srgb_bytes([1.0, 0.5, 0.0]), [255, 128, 0, 255]);
+        let back = srgb_floats([255, 128, 0, 255]);
+        assert!((back[1] - 128.0 / 255.0).abs() < 1e-6);
+        assert_eq!(srgb_bytes([2.0, -1.0, f32::NAN]), [255, 0, 0, 255]);
+    }
+}

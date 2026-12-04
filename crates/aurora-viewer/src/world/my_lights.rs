@@ -216,14 +216,33 @@ impl Default for MyLights {
     }
 }
 
-/// The lights of the account, read from `FILE` (design decision D2: a
-/// stand-in for item 9's presets and autosave, which replace it). Saving
-/// after each change comes with the window that changes them (My Lights
-/// item 8): until then only the demo sets lights, for its session.
+/// The lights of the account, kept in `FILE` (design decision D2: a
+/// stand-in for item 9's presets and autosave, which replace it). Every
+/// change is saved by a writer thread, a moment after the last one, so a
+/// slider being dragged writes the file once it rests.
 #[derive(Default)]
 pub struct Store {
     pub lights: MyLights,
+    /// The lights as last handed to the writer.
+    saved: MyLights,
+    /// Lights set for the session only (a demo scenario): never saved.
+    session: bool,
+    writer: Option<crossbeam_channel::Sender<MyLights>>,
+    worker: Option<std::thread::JoinHandle<()>>,
 }
+
+impl Drop for Store {
+    fn drop(&mut self) {
+        // the last change is written before the thread ends
+        self.writer.take();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+/// How long the writer waits for the changes to settle before it writes.
+const SAVE_SETTLE: std::time::Duration = std::time::Duration::from_millis(400);
 
 impl Store {
     /// Read the account's lights (a small file); an unreadable one is kept
@@ -241,7 +260,58 @@ impl Store {
                 MyLights::default()
             }
         };
-        Store { lights }
+        let (writer, writes) = crossbeam_channel::unbounded::<MyLights>();
+        let path = path.to_owned();
+        let worker = std::thread::Builder::new().name("aurora-my-lights".into()).spawn(move || {
+            while let Ok(mut lights) = writes.recv() {
+                std::thread::sleep(SAVE_SETTLE);
+                while let Ok(newer) = writes.try_recv() {
+                    lights = newer;
+                }
+                let save = || -> Result<(), Box<dyn std::error::Error>> {
+                    if let Some(parent) = path.parent() {
+                        std::fs::create_dir_all(parent)?;
+                    }
+                    crate::atomic_file::write(&path, &serde_json::to_vec_pretty(&lights)?)?;
+                    Ok(())
+                };
+                if let Err(error) = save() {
+                    log::warn!("Cannot save My Lights: {error}");
+                }
+            }
+        });
+        let (writer, worker) = match worker {
+            Ok(worker) => (Some(writer), Some(worker)),
+            Err(error) => {
+                log::warn!("Cannot start My Lights storage: {error}");
+                (None, None)
+            }
+        };
+        Store {
+            saved: lights.clone(),
+            lights,
+            session: false,
+            writer,
+            worker,
+        }
+    }
+
+    /// Lights for the session only (a demo scenario): neither they nor
+    /// later changes are written to the account's file.
+    pub fn set_session(&mut self, lights: MyLights) {
+        self.session = true;
+        self.lights = lights;
+    }
+
+    /// Hands a change to the writer; called once a frame.
+    pub fn save_changes(&mut self) {
+        if self.session || self.lights == self.saved {
+            return;
+        }
+        self.saved = self.lights.clone();
+        if let Some(writer) = &self.writer {
+            let _ = writer.send(self.saved.clone());
+        }
     }
 }
 
@@ -275,6 +345,24 @@ pub fn fixed_position(main_origin: (u32, u32), base: [f64; 3], offset: [f32; 3])
         (global.y - f64::from(main_origin.1)) as f32,
         global.z as f32,
     )
+}
+
+/// A fixed placement at render-space `at` of the main region (`region`,
+/// named `region_name` on `grid`, its corner at `origin`): the base takes
+/// the global position and the offset starts at zero, as KStorm's "place
+/// at camera" buttons set them (ASFloaterMyLights::placeSelectedAt).
+pub fn fixed_at(region: u64, region_name: &str, grid: &str, origin: (u32, u32), at: Vec3) -> Placement {
+    Placement::Fixed {
+        region,
+        region_name: region_name.to_owned(),
+        grid: grid.to_owned(),
+        base: [
+            f64::from(origin.0) + f64::from(at.x),
+            f64::from(origin.1) + f64::from(at.y),
+            f64::from(at.z),
+        ],
+        offset: [0.0; 3],
+    }
 }
 
 /// A fixed light is awake: its home region is loaded, under the same name
@@ -502,6 +590,23 @@ mod tests {
         // the boost stays within 1 to 4
         assert!(close(linear_color([1.0; 3], 1.0, 9.0), Vec3::splat(13.0)));
         assert!(close(linear_color([1.0; 3], 1.0, 0.0), Vec3::splat(3.25)));
+    }
+
+    #[test]
+    fn a_light_placed_here_is_back_where_it_was_placed() {
+        let at = Vec3::new(12.5, 200.25, 31.0);
+        let placed = fixed_at(7, "Home", "", (256_000, 255_744), at);
+        let Placement::Fixed {
+            base, offset, region_name, ..
+        } = &placed
+        else {
+            panic!("a fixed placement");
+        };
+        assert_eq!(region_name, "Home");
+        assert_eq!(*offset, [0.0; 3]);
+        assert!(close(fixed_position((256_000, 255_744), *base, *offset), at));
+        // seen from the region to the east, it is 256 m west
+        assert!(close(fixed_position((256_256, 255_744), *base, *offset), at - Vec3::X * 256.0));
     }
 
     #[test]
