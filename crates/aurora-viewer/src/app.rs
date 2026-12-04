@@ -9173,6 +9173,20 @@ impl App {
             let (eye, target) = crate::demo::beacons::view(&mode);
             self.camera.set_view(eye, target, &mut self.world.agent, &self.settings.camera);
         }
+        // AURORA_DEMO_MY_LIGHTS: My Lights around our avatar, for this
+        // session only (never saved to the account)
+        if self.frame_count == crate::demo::my_lights::FRAME
+            && let Some(mode) = crate::demo::my_lights::mode()
+            && let (Some(region), Some(origin)) = (self.world.main_region, self.world.main_origin())
+        {
+            let name = self.world.regions.get(&region).map(|r| r.name.clone()).unwrap_or_default();
+            let grid = self.world.grid_of(region).unwrap_or_default();
+            let (at, yaw) = (self.world.agent.position, self.world.agent.yaw);
+            self.world.my_lights.lights = crate::demo::my_lights::lights(&mode, at, yaw, region, &name, origin, &grid);
+            let (eye, target) = crate::demo::my_lights::view(at, yaw);
+            self.camera.set_view(eye, target, &mut self.world.agent, &self.settings.camera);
+            log::info!("demo My Lights: {mode}, {} lights", self.world.my_lights.lights.lights.len());
+        }
         // AURORA_DEMO_MATERIAL_ARRIVALS: a material nobody uses arrives
         if let Some((id, m)) = crate::demo::material_arrival_due() {
             self.scene.legacy_mats.insert(id, m);

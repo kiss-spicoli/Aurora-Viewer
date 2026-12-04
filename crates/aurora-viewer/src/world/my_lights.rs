@@ -1,0 +1,541 @@
+// Original copyright notices of the code this file ports or follows, from the
+// AyaneStorm and KStorm viewer sources (indra/, both built on Firestorm):
+//   newview/aslightrig.cpp, newview/aslightrig.h
+//     no copyright line in its header: written by chanayane (AyaneStorm),
+//     extended by Kissmy Spicoli (KStorm)
+//     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
+// and from the Second Life viewer and Firestorm sources (indra/):
+//   newview/pipeline.cpp
+//     Copyright (C) 2005-2013, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from December 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
+//! My Lights: viewer-local photography lights, placed around our avatar or
+//! fixed in a region, that light the scene for this viewer only.
+//!
+//! Port of KStorm's light rig (ASLightRig, indra/newview/aslightrig.cpp,
+//! AyaneStorm's self-lighting floater extended by KStorm with spots, fixed
+//! placement, boost, fixed aim and rigs; originally LGPL 2.1). KStorm makes
+//! each light an invisible 0.01 m viewer object; Aurora's lights are plain
+//! data (`aurora_render::PointLight`), so a My Light is a record this module
+//! resolves to a position and a rotation each frame, and `scene::lights`
+//! turns into a frame light the same way it turns a prim light.
+//!
+//! Nothing here is ever sent to the grid or written into anything it
+//! stores (AGENTS.md section 2, "No data of our own in shared places"):
+//! the lights live in the viewer and in the account's `my_lights.json`.
+//! Firestorm has no such feature; the reference for its behaviour is KStorm.
+
+use glam::{DVec3, Mat3, Quat, Vec3};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+/// Autosave file of the account folder. Remove when presets and their
+/// autosave (My Lights item 9) land: they replace and migrate it.
+pub const FILE: &str = "my_lights.json";
+
+/// A fixed light's offset from its base location, per axis (m):
+/// ASLightRig::MAX_FIXED_OFFSET.
+pub const MAX_FIXED_OFFSET: f32 = 10.0;
+/// Boost range, a multiplier on top of the intensity: ASLightRig's
+/// MIN_BOOST and MAX_BOOST.
+pub const MIN_BOOST: f32 = 1.0;
+pub const MAX_BOOST: f32 = 4.0;
+/// My Lights the frame keeps at most, within its 64 lights, so a rig never
+/// starves the prim lights of a busy place (design decision D4).
+pub const MAX_IN_FRAME: usize = 8;
+/// Size of KStorm's light object (LIGHT_OBJECT_SCALE): a spot's frustum is
+/// that of a prim projector of this size, so its apex, near plane and
+/// aspect match KStorm's.
+pub const SPOT_SCALE: f32 = 0.01;
+/// The joint a follow light falls back to when its own is missing
+/// (ASLightRig::updateTransform).
+pub const FALLBACK_JOINT: &str = "mChest";
+
+/// Where a light is.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Placement {
+    /// Placed around a joint of our avatar every frame ("worn"):
+    /// `distance` along the joint's forward axis, `height` along its up
+    /// axis, the whole turned `azimuth` degrees around its up axis (0 =
+    /// front).
+    Follow {
+        joint: String,
+        distance: f32,
+        height: f32,
+        azimuth: f32,
+    },
+    /// At a global position (`base` plus `offset`) in its home region,
+    /// named `region_name` and on `grid`: dormant, with no light, while that
+    /// region is not loaded.
+    Fixed {
+        region: u64,
+        region_name: String,
+        grid: String,
+        base: [f64; 3],
+        /// World axes, each clamped to ±`MAX_FIXED_OFFSET`.
+        offset: [f32; 3],
+    },
+}
+
+impl Default for Placement {
+    fn default() -> Self {
+        Placement::Follow {
+            joint: FALLBACK_JOINT.to_owned(),
+            distance: 0.5,
+            height: 0.0,
+            azimuth: 0.0,
+        }
+    }
+}
+
+/// A light with a projector: it lights a frustum through a texture.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Spot {
+    /// The joint it aims at.
+    pub aim_joint: String,
+    /// Degrees in the light's own frame; positive yaw turns the aim left,
+    /// positive pitch turns it up.
+    pub aim_yaw: f32,
+    pub aim_pitch: f32,
+    /// Vertical field of view (radians), focus and ambiance, as
+    /// LLLightImageParams.
+    pub fov: f32,
+    pub focus: f32,
+    pub ambiance: f32,
+    /// Projected texture; none is plain white (IMG_WHITE).
+    pub texture: Option<Uuid>,
+    /// A fixed spot may aim along a fixed world direction instead of at
+    /// the joint (KStorm's fixed aim): compass `aim_heading` (0 = north, 90
+    /// = east) and `aim_elevation` (-90 = straight down), in degrees.
+    pub aim_fixed: bool,
+    pub aim_heading: f32,
+    pub aim_elevation: f32,
+}
+
+impl Default for Spot {
+    fn default() -> Self {
+        Spot {
+            aim_joint: "mNeck".to_owned(),
+            aim_yaw: 0.0,
+            aim_pitch: 0.0,
+            fov: std::f32::consts::FRAC_PI_2,
+            focus: 0.0,
+            ambiance: 0.0,
+            texture: None,
+            aim_fixed: false,
+            aim_heading: 0.0,
+            aim_elevation: -90.0,
+        }
+    }
+}
+
+/// One light.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MyLight {
+    pub id: Uuid,
+    pub name: String,
+    /// The light's own switch, independent of the master and of its rig.
+    pub on: bool,
+    /// The rig it belongs to (empty: none): its lights switch together.
+    pub rig: String,
+    pub rig_on: bool,
+    pub placement: Placement,
+    /// sRGB, 0..1, as the colour picker gives it.
+    pub color: [f32; 3],
+    /// 0..1, as a prim light's.
+    pub intensity: f32,
+    /// Metres, as a prim light's.
+    pub radius: f32,
+    pub falloff: f32,
+    /// `MIN_BOOST`..`MAX_BOOST`, on top of the intensity.
+    pub boost: f32,
+    pub spot: Option<Spot>,
+}
+
+impl Default for MyLight {
+    fn default() -> Self {
+        MyLight {
+            id: Uuid::new_v4(),
+            name: "Light".to_owned(),
+            on: true,
+            rig: String::new(),
+            rig_on: true,
+            placement: Placement::default(),
+            color: [1.0; 3],
+            intensity: 1.0,
+            radius: 5.0,
+            falloff: 1.0,
+            boost: 1.0,
+            spot: None,
+        }
+    }
+}
+
+impl MyLight {
+    /// The light shines: its own switch and its rig's are on
+    /// (ASLightRig::isEnabled, the master apart).
+    pub fn lit(&self) -> bool {
+        self.on && self.rig_on
+    }
+
+    /// The fixed spot aims along a world direction (ASLightRig::usesFixedAim).
+    pub fn fixed_aim(&self) -> Option<(f32, f32)> {
+        let spot = self.spot.as_ref().filter(|s| s.aim_fixed)?;
+        matches!(self.placement, Placement::Fixed { .. }).then_some((spot.aim_heading, spot.aim_elevation))
+    }
+}
+
+/// Every light, with the switches of the whole set.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MyLights {
+    /// Master switch: off removes every light at once.
+    pub master: bool,
+    /// Only My Lights reach the frame: prim and worn lights are left out.
+    pub only_mine: bool,
+    pub beacons: bool,
+    pub lights: Vec<MyLight>,
+}
+
+impl Default for MyLights {
+    fn default() -> Self {
+        MyLights {
+            master: true,
+            only_mine: false,
+            beacons: false,
+            lights: Vec::new(),
+        }
+    }
+}
+
+/// The lights of the account, read from `FILE` (design decision D2: a
+/// stand-in for item 9's presets and autosave, which replace it). Saving
+/// after each change comes with the window that changes them (My Lights
+/// item 8): until then only the demo sets lights, for its session.
+#[derive(Default)]
+pub struct Store {
+    pub lights: MyLights,
+}
+
+impl Store {
+    /// Read the account's lights (a small file); an unreadable one is kept
+    /// aside (`tolerant::backup`) and the lights start empty.
+    pub fn load(path: &std::path::Path) -> Self {
+        let lights = match std::fs::read(path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+                log::warn!("Cannot read My Lights: {error}");
+                crate::tolerant::backup(path);
+                MyLights::default()
+            }),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => MyLights::default(),
+            Err(error) => {
+                log::warn!("Cannot read My Lights: {error}");
+                MyLights::default()
+            }
+        };
+        Store { lights }
+    }
+}
+
+/// A follow light's position from its joint's world frame
+/// (ASLightRig::updateTransform): the offset (distance forward, height up)
+/// turned by the azimuth around the joint's up axis, then by the joint.
+pub fn follow_position(joint_pos: Vec3, joint_rot: Quat, distance: f32, height: f32, azimuth_deg: f32) -> Vec3 {
+    let offset = Quat::from_rotation_z(azimuth_deg.to_radians()) * Vec3::new(distance, 0.0, height);
+    joint_pos + joint_rot * offset
+}
+
+/// An offset clamped to ±`MAX_FIXED_OFFSET` per axis
+/// (ASLightRig::setFixedOffset).
+pub fn clamp_offset(offset: [f32; 3]) -> [f32; 3] {
+    offset.map(|v| {
+        if v.is_finite() {
+            v.clamp(-MAX_FIXED_OFFSET, MAX_FIXED_OFFSET)
+        } else {
+            0.0
+        }
+    })
+}
+
+/// A fixed light's render-space position, the main region's corner at
+/// `main_origin` (global metres): its base plus its clamped offset.
+pub fn fixed_position(main_origin: (u32, u32), base: [f64; 3], offset: [f32; 3]) -> Vec3 {
+    let o = clamp_offset(offset);
+    let global = DVec3::from(base) + DVec3::new(o[0].into(), o[1].into(), o[2].into());
+    Vec3::new(
+        (global.x - f64::from(main_origin.0)) as f32,
+        (global.y - f64::from(main_origin.1)) as f32,
+        global.z as f32,
+    )
+}
+
+/// A fixed light is awake: its home region is loaded, under the same name
+/// and on the same grid (ASLightRig::getHomeRegion; grid ids compared in
+/// lower case, as KStorm does since OpenSim and Second Life builds spell
+/// them differently).
+pub fn home_loaded(region_name: &str, grid: &str, loaded_name: Option<&str>, current_grid: &str) -> bool {
+    loaded_name == Some(region_name) && grid.eq_ignore_ascii_case(current_grid)
+}
+
+/// Where a spot points: ASLightRig::computeSpotRotation. The rotation's -Z
+/// axis (a projector's direction, LLPipeline::setupSpotLight) points from
+/// `position` at `target`, or at `fallback` when the target is missing or
+/// sits on the light, and straight down when both do. The image stays
+/// upright (its up axis follows world up, or world X when the beam is
+/// within 0.99 of vertical); then the pitch turns it about its own X axis
+/// and the yaw about its own Y axis, so the yaw stays level. A fixed aim
+/// (`fixed`: compass heading and elevation, degrees) is the final
+/// direction, with no yaw or pitch.
+pub fn spot_rotation(
+    position: Vec3,
+    target: Option<Vec3>,
+    fallback: Vec3,
+    yaw_deg: f32,
+    pitch_deg: f32,
+    fixed: Option<(f32, f32)>,
+) -> Quat {
+    let forward = match fixed {
+        Some((heading, elevation)) => {
+            let (h, e) = (heading.to_radians(), elevation.to_radians());
+            Vec3::new(h.sin() * e.cos(), h.cos() * e.cos(), e.sin())
+        }
+        None => target
+            .map(|t| t - position)
+            .filter(|f| f.length_squared() >= 1e-6)
+            .unwrap_or(fallback - position),
+    };
+    let forward = if forward.length_squared() < 1e-6 {
+        Vec3::NEG_Z
+    } else {
+        forward.normalize()
+    };
+    let up = if forward.dot(Vec3::Z).abs() > 0.99 { Vec3::X } else { Vec3::Z };
+    let z = -forward;
+    let x = up.cross(z).normalize();
+    let y = z.cross(x);
+    let base = Quat::from_mat3(&Mat3::from_cols(x, y, z)).normalize();
+    if fixed.is_some() {
+        return base;
+    }
+    // KStorm's LLQuaternion(pitch, X) * LLQuaternion(yaw, Y), applied
+    // before `base` (LL quaternions compose left to right)
+    let offset = Quat::from_rotation_y(yaw_deg.to_radians()) * Quat::from_rotation_x(pitch_deg.to_radians());
+    (base * offset).normalize()
+}
+
+/// The frame light's linear colour, premultiplied by intensity and boost:
+/// the colour picker's sRGB made linear as a prim light's
+/// (LLVOVolume::setLightSRGBColor), times its intensity and the 3.25 of
+/// the PBR punctual intensity that `scene::lights` gives prim lights
+/// (pipeline.cpp, multiPointLightF). Not clamped at 1: the boost is a
+/// brightness beyond what a prim light may have.
+pub fn linear_color(srgb: [f32; 3], intensity: f32, boost: f32) -> Vec3 {
+    let linear = srgb.map(|c| {
+        let c = c.clamp(0.0, 1.0);
+        if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    });
+    Vec3::from(linear) * intensity.clamp(0.0, 1.0) * boost.clamp(MIN_BOOST, MAX_BOOST) * 3.25
+}
+
+/// A light's reach and falloff in the frame: a prim light's, 1.5 times its
+/// radius (0.1 to 30 m) and half its falloff (pipeline.cpp:
+/// getLightRadius() * 1.5, DEFERRED_LIGHT_FALLOFF).
+pub fn reach_and_falloff(radius: f32, falloff: f32) -> (f32, f32) {
+    ((radius * 1.5).clamp(0.1, 30.0), falloff * 0.5)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn close(a: Vec3, b: Vec3) -> bool {
+        a.distance(b) < 1e-4
+    }
+
+    fn dir(q: Quat) -> Vec3 {
+        q * Vec3::NEG_Z
+    }
+
+    #[test]
+    fn a_follow_light_sits_in_front_of_its_joint() {
+        let p = follow_position(Vec3::new(1.0, 2.0, 3.0), Quat::IDENTITY, 0.5, 0.2, 0.0);
+        assert!(close(p, Vec3::new(1.5, 2.0, 3.2)));
+    }
+
+    #[test]
+    fn the_azimuth_turns_a_follow_light_around_the_joint_up_axis() {
+        // 90 degrees: from the front (+X) to the avatar's left (+Y)
+        let p = follow_position(Vec3::ZERO, Quat::IDENTITY, 1.0, 0.0, 90.0);
+        assert!(close(p, Vec3::Y));
+    }
+
+    #[test]
+    fn a_follow_light_turns_with_the_avatar() {
+        // an avatar facing north (+Y): its front light is north of it
+        let facing_north = Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
+        let p = follow_position(Vec3::ZERO, facing_north, 1.0, 0.5, 0.0);
+        assert!(close(p, Vec3::new(0.0, 1.0, 0.5)));
+    }
+
+    #[test]
+    fn a_fixed_light_is_placed_relative_to_the_main_region() {
+        let base = [256_010.0, 512_020.0, 30.0];
+        // in the main region
+        assert!(close(
+            fixed_position((256_000, 512_000), base, [0.0; 3]),
+            Vec3::new(10.0, 20.0, 30.0)
+        ));
+        // seen from the region to the east: west of its corner
+        assert!(close(
+            fixed_position((256_256, 512_000), base, [1.0, 0.0, 0.0]),
+            Vec3::new(-245.0, 20.0, 30.0)
+        ));
+    }
+
+    #[test]
+    fn a_fixed_offset_is_clamped_to_ten_metres() {
+        assert_eq!(clamp_offset([12.0, -30.0, 4.0]), [10.0, -10.0, 4.0]);
+        assert_eq!(clamp_offset([f32::NAN, f32::INFINITY, 0.0]), [0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn a_fixed_light_sleeps_while_its_home_region_is_not_loaded() {
+        assert!(home_loaded("Plaza", "agni", Some("Plaza"), "Agni"));
+        assert!(!home_loaded("Plaza", "agni", None, "agni"));
+        assert!(!home_loaded("Plaza", "agni", Some("Other"), "agni"));
+        assert!(!home_loaded("Plaza", "agni", Some("Plaza"), "aditi"));
+    }
+
+    #[test]
+    fn a_spot_aims_at_its_joint() {
+        let q = spot_rotation(Vec3::new(2.0, 0.0, 1.5), Some(Vec3::new(0.0, 0.0, 1.5)), Vec3::ZERO, 0.0, 0.0, None);
+        assert!(close(dir(q), Vec3::NEG_X));
+        // the image stays upright: its up axis is world up
+        assert!(close(q * Vec3::Y, Vec3::Z));
+    }
+
+    #[test]
+    fn a_spot_falls_back_to_the_avatar_when_its_joint_is_missing_or_on_it() {
+        let fallback = Vec3::new(0.0, 3.0, 0.0);
+        let q = spot_rotation(Vec3::ZERO, None, fallback, 0.0, 0.0, None);
+        assert!(close(dir(q), Vec3::Y));
+        let q = spot_rotation(Vec3::ZERO, Some(Vec3::ZERO), fallback, 0.0, 0.0, None);
+        assert!(close(dir(q), Vec3::Y));
+    }
+
+    #[test]
+    fn a_spot_on_its_target_points_down() {
+        let q = spot_rotation(Vec3::ONE, Some(Vec3::ONE), Vec3::ONE, 0.0, 0.0, None);
+        assert!(close(dir(q), Vec3::NEG_Z));
+    }
+
+    #[test]
+    fn a_vertical_spot_takes_world_x_as_its_up_axis() {
+        let q = spot_rotation(Vec3::new(0.0, 0.0, 5.0), Some(Vec3::ZERO), Vec3::ZERO, 0.0, 0.0, None);
+        assert!(close(dir(q), Vec3::NEG_Z));
+        assert!(q.is_finite());
+        assert!(close(q * Vec3::Y, Vec3::X));
+    }
+
+    #[test]
+    fn positive_yaw_turns_the_aim_left_and_pitch_up() {
+        // a spot south of its target aims north; its left is west
+        let at = Some(Vec3::new(0.0, 5.0, 0.0));
+        let q = spot_rotation(Vec3::ZERO, at, Vec3::ZERO, 90.0, 0.0, None);
+        assert!(close(dir(q), Vec3::NEG_X));
+        let q = spot_rotation(Vec3::ZERO, at, Vec3::ZERO, 0.0, 90.0, None);
+        assert!(close(dir(q), Vec3::Z));
+        // the yaw stays level with the horizon once pitched
+        let q = spot_rotation(Vec3::ZERO, at, Vec3::ZERO, 90.0, 30.0, None);
+        let d = dir(q);
+        assert!((d.z - 30f32.to_radians().sin()).abs() < 1e-4, "{d:?}");
+        assert!(d.x < 0.0 && d.y.abs() < 1e-4, "{d:?}");
+    }
+
+    #[test]
+    fn a_fixed_aim_follows_its_compass_heading() {
+        // east, level; yaw and pitch do not apply
+        let q = spot_rotation(Vec3::ZERO, Some(Vec3::Y), Vec3::ZERO, 45.0, 10.0, Some((90.0, 0.0)));
+        assert!(close(dir(q), Vec3::X));
+        let q = spot_rotation(Vec3::ZERO, None, Vec3::ZERO, 0.0, 0.0, Some((0.0, -90.0)));
+        assert!(close(dir(q), Vec3::NEG_Z));
+    }
+
+    #[test]
+    fn only_a_fixed_spot_uses_a_fixed_aim() {
+        let mut light = MyLight {
+            spot: Some(Spot {
+                aim_fixed: true,
+                aim_heading: 30.0,
+                ..Spot::default()
+            }),
+            ..MyLight::default()
+        };
+        assert_eq!(light.fixed_aim(), None);
+        light.placement = Placement::Fixed {
+            region: 0,
+            region_name: "Plaza".into(),
+            grid: "agni".into(),
+            base: [0.0; 3],
+            offset: [0.0; 3],
+        };
+        assert_eq!(light.fixed_aim(), Some((30.0, -90.0)));
+    }
+
+    #[test]
+    fn the_colour_matches_a_prim_light_and_the_boost_goes_beyond_it() {
+        let white = linear_color([1.0; 3], 1.0, 1.0);
+        assert!(close(white, Vec3::splat(3.25)));
+        // mid grey in sRGB is about 0.214 linear
+        let grey = linear_color([0.5; 3], 1.0, 1.0);
+        assert!((grey.x / 3.25 - 0.214).abs() < 1e-3);
+        let boosted = linear_color([1.0; 3], 0.5, 4.0);
+        assert!(close(boosted, Vec3::splat(6.5)));
+        // the boost stays within 1 to 4
+        assert!(close(linear_color([1.0; 3], 1.0, 9.0), Vec3::splat(13.0)));
+        assert!(close(linear_color([1.0; 3], 1.0, 0.0), Vec3::splat(3.25)));
+    }
+
+    #[test]
+    fn reach_and_falloff_are_a_prim_lights() {
+        assert_eq!(reach_and_falloff(5.0, 1.0), (7.5, 0.5));
+        assert_eq!(reach_and_falloff(40.0, 0.0), (30.0, 0.0));
+        assert_eq!(reach_and_falloff(0.0, 2.0), (0.1, 1.0));
+    }
+
+    #[test]
+    fn a_light_is_lit_with_its_own_and_its_rigs_switch_on() {
+        let mut light = MyLight::default();
+        assert!(light.lit());
+        light.rig_on = false;
+        assert!(!light.lit());
+        light.rig_on = true;
+        light.on = false;
+        assert!(!light.lit());
+    }
+
+    #[test]
+    fn the_saved_lights_read_back_and_missing_fields_take_their_defaults() {
+        let lights = MyLights {
+            lights: vec![MyLight {
+                spot: Some(Spot::default()),
+                ..MyLight::default()
+            }],
+            ..MyLights::default()
+        };
+        let json = serde_json::to_string(&lights).expect("serialize");
+        assert_eq!(serde_json::from_str::<MyLights>(&json).expect("deserialize"), lights);
+        let partial: MyLights = serde_json::from_str(r#"{"lights":[{"name":"Key"}]}"#).expect("deserialize");
+        assert!(partial.master);
+        assert_eq!(partial.lights[0].name, "Key");
+        assert_eq!(partial.lights[0].radius, 5.0);
+    }
+}

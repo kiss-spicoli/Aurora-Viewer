@@ -1136,7 +1136,7 @@ pub struct Scene {
     pub light_objects: std::collections::BTreeSet<usize>,
     /// Texture each projector of the frame's light list holds (object
     /// index: texture, slot), see `lights.rs`.
-    light_textures: HashMap<usize, (Uuid, u32)>,
+    light_textures: HashMap<lights::LightKey, (Uuid, u32)>,
     /// The light list's working buffers, empty between frames: the list is
     /// built in their room instead of new ones each frame (`lights.rs`).
     light_scratch: lights::Scratch,
@@ -6825,6 +6825,29 @@ impl Scene {
             .map(|delta| delta.transform_point3(rest))
             .unwrap_or(rest);
         Some(position + rotation * (posed - world.avatar_lib.pelvis))
+    }
+
+    /// `joint_world` with the joint's world rotation: the avatar's, turned
+    /// by the joint's pose (its rest frame is the avatar's axes, as
+    /// LLJoint's), for what is placed along a joint's forward and up axes
+    /// (My Lights, as LLJoint::getWorldRotation in KStorm's ASLightRig).
+    pub fn joint_frame(&self, world: &World, id: &Uuid, name: &str, now: Instant) -> Option<(Vec3, Quat)> {
+        let index = world.objects.index_of_uuid(id)?;
+        let (position, rotation, _) = Self::object_transform(world, index, now, 0)?;
+        let rig = &world.avatar_lib.rig;
+        let joint = *rig.names.get(name)?;
+        let rest = rig.default_world_inv[joint].inverse().w_axis.truncate();
+        let (posed, turn) = match world.avatar_poses.get(id).and_then(|pose| pose.get(joint)) {
+            Some(delta) => {
+                let (_, turn, _) = delta.to_scale_rotation_translation();
+                (delta.transform_point3(rest), turn)
+            }
+            None => (rest, Quat::IDENTITY),
+        };
+        Some((
+            position + rotation * (posed - world.avatar_lib.pelvis),
+            (rotation * turn).normalize(),
+        ))
     }
 
     pub fn preview_pose(&self, avatar: &Uuid) -> (Vec<Quat>, Vec<Vec3>) {
