@@ -67,13 +67,15 @@ pub fn lights(mode: &str, at: Vec3, yaw: f32, region: u64, name: &str, origin: (
         },
         ..MyLight::default()
     };
-    // 2 m in front of the avatar, 3 m up, pointing straight down
+    // 2 m in front of the avatar, 3 m above the ground, pointing straight
+    // down: KStorm's reference case (white, radius 5, field of view 90°,
+    // focus and ambiance 0), so the two images compare
     let front = Vec3::new(yaw.cos(), yaw.sin(), 0.0);
-    let spot_at = at + front * 2.0 + Vec3::Z * 3.0;
+    let ground = at + front * 2.0;
+    let spot_at = Vec3::new(ground.x, ground.y, floor_at(ground.x, ground.y) + 3.0);
     let floor = MyLight {
         name: "Floor".to_owned(),
-        color: [1.0, 0.75, 0.5],
-        radius: 6.0,
+        radius: 5.0,
         placement: Placement::Fixed {
             region,
             region_name: name.to_owned(),
@@ -87,8 +89,6 @@ pub fn lights(mode: &str, at: Vec3, yaw: f32, region: u64, name: &str, origin: (
         },
         spot: Some(Spot {
             texture: Some(TEX_PROJECTED),
-            fov: 1.2,
-            ambiance: 0.1,
             aim_fixed: true,
             aim_heading: 0.0,
             aim_elevation: -90.0,
@@ -96,20 +96,60 @@ pub fn lights(mode: &str, at: Vec3, yaw: f32, region: u64, name: &str, origin: (
         }),
         ..MyLight::default()
     };
+    // `key`, `rim`, `floor`: that light alone, to check where each one is
+    let lights = match mode {
+        "key" => vec![key],
+        "rim" => vec![rim],
+        "floor" => vec![floor],
+        _ => vec![key, rim, floor],
+    };
     MyLights {
         master: mode != "off",
         only_mine: mode == "only",
         beacons: false,
-        lights: vec![key, rim, floor],
+        lights,
     }
 }
 
-/// The camera: 4 m in front of the avatar, a little above its head, so the
-/// key's side, the rim and the floor spot are all in view.
-pub fn view(at: Vec3, yaw: f32) -> (Vec3, Vec3) {
+/// A pale rug on the plaza under the floor spot, as KStorm's reference
+/// image has: the plaza's dark floor shows a spot's pool too faintly to
+/// judge it.
+pub fn rug(at: Vec3, yaw: f32) -> NetEvent {
     let front = Vec3::new(yaw.cos(), yaw.sin(), 0.0);
-    let side = Vec3::new(-yaw.sin(), yaw.cos(), 0.0);
-    (at + front * 4.5 + side * 1.0 + Vec3::Z * 1.2, at + front * 1.0 + Vec3::Z * 0.2)
+    let ground = at + front * 2.0;
+    let pos = Vec3::new(ground.x, ground.y, floor_at(ground.x, ground.y) + 0.01);
+    NetEvent::ObjectUpdates {
+        handle: HANDLE,
+        objects: vec![prim(
+            68400,
+            pos,
+            Quat::from_rotation_z(yaw),
+            Vec3::new(4.0, 3.0, 0.02),
+            Default::default(),
+            te([0.8, 0.76, 0.68, 1.0], 0, false, 0.0),
+            Default::default(),
+            "",
+        )],
+    }
+}
+
+/// A mode that shows one light alone.
+pub fn single(mode: &str) -> bool {
+    matches!(mode, "key" | "rim" | "floor")
+}
+
+/// The camera: 4 m in front of the avatar, a little above its head, so the
+/// key's side, the rim and the floor spot are all in view; for a light
+/// alone, from the avatar's right side, so in front and behind read as
+/// right and left of the image.
+pub fn view(mode: &str, at: Vec3, yaw: f32) -> (Vec3, Vec3) {
+    let front = Vec3::new(yaw.cos(), yaw.sin(), 0.0);
+    let left = Vec3::new(-yaw.sin(), yaw.cos(), 0.0);
+    if single(mode) {
+        (at - left * 5.0 + front * 0.5 + Vec3::Z * 1.5, at + front * 0.5 + Vec3::Z * 0.3)
+    } else {
+        (at + front * 4.5 + left * 1.0 + Vec3::Z * 1.2, at + front * 1.0 + Vec3::Z * 0.2)
+    }
 }
 
 #[cfg(test)]
@@ -129,8 +169,12 @@ mod tests {
         let Placement::Fixed { base, .. } = &on.lights[2].placement else {
             panic!("the floor spot is fixed");
         };
-        assert_eq!(*base, [256_130.0, 256_128.0, 25.0]);
+        // 3 m above the ground under it, whatever the avatar's height
+        assert_eq!(base[..2], [256_130.0, 256_128.0]);
+        assert_eq!(base[2], f64::from(floor_at(130.0, 128.0) + 3.0));
         assert!(make("only").only_mine);
         assert!(!make("off").master);
+        assert_eq!(make("rim").lights[0].name, "Rim");
+        assert!(single("floor") && !single("1"));
     }
 }

@@ -5041,7 +5041,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_TEXANIM=1` | Texture animations (llSetTextureAnim) |
 | `AURORA_DEMO_GLOW_LAYERS=1` or `shell` | Transparent glowing layer over a glowing skin |
 | `AURORA_DEMO_PROJECTOR=1`, `point`, `cluster`, `cluster-orbit`, `cluster-scan` or `cluster-bench` | Projectors and overlapping shadow-map transitions |
-| `AURORA_DEMO_MY_LIGHTS=1\|only\|off` | My Lights around our avatar at dusk: a key spot, a rim light, a fixed floor spot (see Details) |
+| `AURORA_DEMO_MY_LIGHTS=1\|only\|off\|key\|rim\|floor` | My Lights around our avatar at dusk: a key spot, a rim light, a fixed floor spot, or one of them alone (see Details) |
 | `AURORA_DEMO_SKY=<gamma>[,<haze>[,<ambient>[,<probe ambiance>]]]\|midday` | EEP sky with this gamma, classic unless it has a probe ambiance; or the library Midday |
 | `AURORA_DEMO_WATER_EEP=<fresnel offset>,<fresnel scale>,<blur>,<normal scale>[,<fog r,g,b>[,<fog density>]]` | Water of the `AURORA_DEMO_SKY` day with these values, out-of-range ones included |
 | `AURORA_DEMO_SKY_FLAGS=<flags>\|none` | Settings flags of the `AURORA_DEMO_SKY` day (rights of the sky and water snapshots) |
@@ -5502,18 +5502,23 @@ both open states and the selection count. Capture at frame 620.
   alpha panels — smooth scrolling, grid of 4 × 4 frames, ping-pong,
   rotation, scale (alpha mask: prepass and shadows), a cube animated on
   a single face, a legacy material (the normal map follows) and a PBR face.
-- **`AURORA_DEMO_MY_LIGHTS=1|only|off`**: at frame 300, three My Lights
+- **`AURORA_DEMO_MY_LIGHTS=1|only|off|key|rim|floor`**: at frame 300, three My Lights
   (`world/my_lights.rs`) around our avatar, the sun low (3°, unless
   `AURORA_DEMO_SUN` says otherwise), the camera in front of the avatar: a
   warm key spot front left that follows the chest and aims at the head, a
   blue rim point light behind the chest, and a spot fixed 3 m above the
-  ground in front, aimed straight down through the demo image. Look for
+  ground in front, aimed straight down through the demo image onto a pale
+  rug (white, radius 5 m, field of view 90°: the reference case of
+  KStorm, whose My Lights this follows). Look for
   the lit side of the face, the blue edge on the shoulders, and the image
   on the ground; walk and the two follow lights go along while the floor
   spot stays. `only` turns on Only My Lights (the prim lights of
   `AURORA_DEMO_PROJECTOR` go dark), `off` the master switch off, to
-  compare. The lights are for the session: nothing is written to the
-  account's `my_lights.json`.
+  compare. `key`, `rim` and `floor` show that light alone, the camera on
+  the avatar's right (its front is the right of the image), and the log
+  gives the avatar's facing and where each light is (`demo My Lights`).
+  The lights are for the session: nothing is written to the account's
+  `my_lights.json`.
 - **`AURORA_DEMO_PROJECTOR=1|point`**: four lights, three of them
   projectors: a white projector facing a wall at 4.5 m, which projects
   the demo image (four colour quarters around a white disc), with

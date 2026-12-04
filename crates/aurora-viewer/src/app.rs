@@ -9183,9 +9183,58 @@ impl App {
             let grid = self.world.grid_of(region).unwrap_or_default();
             let (at, yaw) = (self.world.agent.position, self.world.agent.yaw);
             self.world.my_lights.lights = crate::demo::my_lights::lights(&mode, at, yaw, region, &name, origin, &grid);
-            let (eye, target) = crate::demo::my_lights::view(at, yaw);
+            self.world.apply(crate::demo::my_lights::rug(at, yaw));
+            let (eye, target) = crate::demo::my_lights::view(&mode, at, yaw);
             self.camera.set_view(eye, target, &mut self.world.agent, &self.settings.camera);
             log::info!("demo My Lights: {mode}, {} lights", self.world.my_lights.lights.lights.len());
+        }
+        // where the follow lights are, against the avatar and its facing,
+        // when the lights are set and when the capture is near
+        if (self.frame_count == crate::demo::my_lights::FRAME || self.frame_count == crate::demo::my_lights::FRAME + 300)
+            && crate::demo::my_lights::mode().is_some()
+        {
+            let now = std::time::Instant::now();
+            let agent = self.world.agent_id;
+            let chest = self.scene.joint_frame(&self.world, &agent, "mChest", now);
+            log::info!(
+                "demo My Lights: agent at {:?} yaw {:.1} deg, chest {:?} forward {:?}",
+                self.world.agent.position,
+                self.world.agent.yaw.to_degrees(),
+                chest.map(|c| c.0),
+                chest.map(|c| c.1 * Vec3::X),
+            );
+            for light in &self.world.my_lights.lights.lights {
+                if let crate::world::my_lights::Placement::Follow {
+                    joint,
+                    distance,
+                    height,
+                    azimuth,
+                } = &light.placement
+                    && let Some((p, r)) = self.scene.joint_frame(&self.world, &agent, joint, now)
+                {
+                    let at = crate::world::my_lights::follow_position(p, r, *distance, *height, *azimuth);
+                    log::info!("demo My Lights: {} at {at:?}", light.name);
+                }
+                if let crate::world::my_lights::Placement::Fixed {
+                    region,
+                    region_name,
+                    grid,
+                    base,
+                    offset,
+                } = &light.placement
+                {
+                    let loaded = self.world.regions.get(region).map(|r| r.name.clone());
+                    let here = self.world.main_region.and_then(|h| self.world.grid_of(h)).unwrap_or_default();
+                    let at = self
+                        .world
+                        .main_origin()
+                        .map(|o| crate::world::my_lights::fixed_position(o, *base, *offset));
+                    log::info!(
+                        "demo My Lights: {} fixed in {region_name:?} on {grid:?}, loaded {loaded:?} on {here:?}, at {at:?}",
+                        light.name
+                    );
+                }
+            }
         }
         // AURORA_DEMO_MATERIAL_ARRIVALS: a material nobody uses arrives
         if let Some((id, m)) = crate::demo::material_arrival_due() {
