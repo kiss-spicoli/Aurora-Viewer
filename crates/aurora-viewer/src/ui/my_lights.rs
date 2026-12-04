@@ -101,6 +101,12 @@ fn away_region(world: &World, light: &MyLight) -> Option<String> {
     }
 }
 
+/// How many of the list's `len` rows the left column takes: the larger
+/// half, so the columns read top to bottom, left then right.
+pub fn list_split(len: usize) -> usize {
+    len.div_ceil(2)
+}
+
 /// The next light to select once `index` is deleted: the one after it, or
 /// the one before when it was the last (KStorm selected the first, which
 /// moved the selection far from where the user was working).
@@ -175,8 +181,8 @@ impl MyLightsUi {
             return;
         }
         let screen = ctx.content_rect();
-        let pos = egui::Pos2::new((screen.width() - 460.0 - 24.0).max(0.0), 90.0);
-        let mut floater = Floater::new(WINDOW, aurora_i18n::tr!("my-lights-title"), pos, Vec2::new(460.0, 640.0));
+        let pos = egui::Pos2::new((screen.width() - 480.0 - 24.0).max(0.0), 90.0);
+        let mut floater = Floater::new(WINDOW, aurora_i18n::tr!("my-lights-title"), pos, Vec2::new(480.0, 640.0));
         floater.min_size = Vec2::new(380.0, 320.0);
         floater.show(ctx, p, open, |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -192,11 +198,14 @@ impl MyLightsUi {
 
     fn header(&mut self, ui: &mut egui::Ui, p: &Palette, world: &mut World) {
         let set = &mut world.my_lights.lights;
-        widgets::switch_labeled(ui, p, &mut set.master, aurora_i18n::tr!("my-lights-master"))
-            .on_hover_text(aurora_i18n::tr!("my-lights-master-help"));
-        ui.add_enabled_ui(set.master, |ui| {
-            widgets::switch_labeled(ui, p, &mut set.only_mine, aurora_i18n::tr!("my-lights-only-mine"))
-                .on_hover_text(aurora_i18n::tr!("my-lights-only-mine-help"));
+        // the two switches side by side, in the list's two columns
+        ui.columns(2, |cols| {
+            widgets::switch_labeled(&mut cols[0], p, &mut set.master, aurora_i18n::tr!("my-lights-master"))
+                .on_hover_text(aurora_i18n::tr!("my-lights-master-help"));
+            cols[1].add_enabled_ui(set.master, |ui| {
+                widgets::switch_labeled(ui, p, &mut set.only_mine, aurora_i18n::tr!("my-lights-only-mine"))
+                    .on_hover_text(aurora_i18n::tr!("my-lights-only-mine-help"));
+            });
         });
     }
 
@@ -217,19 +226,28 @@ impl MyLightsUi {
             ui.set_min_height(120.0);
             if rows.is_empty() {
                 ui.label(RichText::new(aurora_i18n::tr!("my-lights-empty")).color(p.muted));
+                return;
             }
-            for (id, name, away, lit) in &rows {
-                let mut text = name.clone();
-                if !lit {
-                    text = aurora_i18n::tr!("my-lights-row-off", name = text).to_owned();
+            // two equal columns, filled down the left one first
+            let selected = &mut self.selected;
+            let left = list_split(rows.len());
+            ui.columns(2, |cols| {
+                for (col, part) in cols.iter_mut().zip([&rows[..left], &rows[left..]]) {
+                    for (id, name, away, lit) in part {
+                        let mut text = name.clone();
+                        if !lit {
+                            text = aurora_i18n::tr!("my-lights-row-off", name = text).to_owned();
+                        }
+                        if let Some(region) = away {
+                            text = aurora_i18n::tr!("my-lights-row-away", name = text, region = region.clone()).to_owned();
+                        }
+                        let row = col.add(egui::Button::selectable(*selected == Some(*id), text).truncate());
+                        if row.clicked() {
+                            *selected = Some(*id);
+                        }
+                    }
                 }
-                if let Some(region) = away {
-                    text = aurora_i18n::tr!("my-lights-row-away", name = text, region = region.clone()).to_owned();
-                }
-                if ui.selectable_label(self.selected == Some(*id), text).clicked() {
-                    self.selected = Some(*id);
-                }
-            }
+            });
         });
         ui.horizontal_wrapped(|ui| {
             let size = Vec2::new(0.0, 26.0);
@@ -314,10 +332,20 @@ impl MyLightsUi {
         slider(ui, p, aurora_i18n::tr!("my-lights-softness"), &mut light.falloff, 0.0..=2.0)
             .on_hover_text(aurora_i18n::tr!("my-lights-softness-help"));
 
-        widgets::collapsing(ui, p, "my_lights_placement", aurora_i18n::tr!("my-lights-placement"), true, |ui| {
+        // the sections' titles say their state, open or closed
+        let placement_title = match light.placement {
+            Placement::Follow { .. } => aurora_i18n::tr!("my-lights-placement-follow"),
+            Placement::Fixed { .. } => aurora_i18n::tr!("my-lights-placement-fixed"),
+        };
+        widgets::collapsing(ui, p, "my_lights_placement", placement_title, true, |ui| {
             placement(ui, p, light, here.as_ref(), camera);
         });
-        widgets::collapsing(ui, p, "my_lights_spot", aurora_i18n::tr!("my-lights-spot"), true, |ui| {
+        let spot_title = if light.spot.is_some() {
+            aurora_i18n::tr!("my-lights-spot-true")
+        } else {
+            aurora_i18n::tr!("my-lights-spot-false")
+        };
+        widgets::collapsing(ui, p, "my_lights_spot", spot_title, true, |ui| {
             spot(ui, p, light);
         });
     }
@@ -568,6 +596,14 @@ mod tests {
         assert_eq!(after_delete(3, 0), Some(0));
         assert_eq!(after_delete(3, 1), Some(1));
         assert_eq!(after_delete(3, 2), Some(1));
+    }
+
+    #[test]
+    fn the_list_fills_the_left_column_first() {
+        assert_eq!(list_split(0), 0);
+        assert_eq!(list_split(1), 1);
+        assert_eq!(list_split(3), 2);
+        assert_eq!(list_split(4), 2);
     }
 
     #[test]
