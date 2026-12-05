@@ -3762,13 +3762,13 @@ impl Backend {
     /// projector unshadowed, as the Legacy Viewer's (alphaF.glsl
     /// `calcPointLightOrSpotLight`, only spotLightF.glsl reads the maps),
     /// and so do the reflections. 0 while the lights are not traced.
-    fn traced_projectors(&self) -> usize {
+    fn traced_projectors(&self, lights: &[crate::types::PointLight]) -> usize {
         let tuning = self.settings.rt_tuning;
         let traced = self.rt_now
             && tuning.projectors
             && self.rt.as_ref().is_some_and(|r| r.traces_lights())
             && self.targets.rt.as_ref().is_some_and(|t| t.lights.is_some());
-        if traced { crate::rt_shadows::traced_count(tuning) } else { 0 }
+        if traced { crate::rt_shadows::traced_of(tuning, lights) } else { 0 }
     }
 
     /// The projector map the shelter is drawn into this frame, if it is,
@@ -11031,10 +11031,15 @@ impl Backend {
             }
         }
         u.spot_lights = [[-1; 4]; SPOT_SHADOWS / 4];
-        for (k, (spot, vp)) in spot_shadow_views(f, self.shadow_count as usize, self.rain_shelter_map(f), self.traced_projectors())
-            .into_iter()
-            .enumerate()
-            .filter_map(|(k, v)| Some((k, v?)))
+        for (k, (spot, vp)) in spot_shadow_views(
+            f,
+            self.shadow_count as usize,
+            self.rain_shelter_map(f),
+            self.traced_projectors(&f.lights),
+        )
+        .into_iter()
+        .enumerate()
+        .filter_map(|(k, v)| Some((k, v?)))
         {
             u.spot_vp[k] = vp.to_cols_array_2d();
             u.spot_fade[k / 4][k % 4] = 1.0 - spot.fade.clamp(0.0, 1.0);
@@ -13118,9 +13123,13 @@ impl Backend {
         // (common.wgsl LOCAL_TRACED, TRACED_LIGHTS_SHIFT, PROJECTORS_TRACED)
         if rt_lights_now {
             let tuning = self.settings.rt_tuning;
-            let lights = crate::rt_shadows::traced_count(tuning) as u32;
-            main.light_sets.mode[2] |= 0x100_0000 | (lights - 1) << 25;
-            if tuning.projectors {
+            // none when the first light casts no shadow (a My Light's Cast
+            // shadows off): nothing is shadowed, the share is not read
+            let lights = crate::rt_shadows::traced_of(tuning, &f.lights) as u32;
+            if lights > 0 {
+                main.light_sets.mode[2] |= 0x100_0000 | (lights - 1) << 25;
+            }
+            if lights > 0 && tuning.projectors {
                 main.light_sets.mode[2] |= 0x8000_0000;
             }
         }
@@ -13404,7 +13413,7 @@ impl Backend {
         // projector shadow maps of the frame (none without shadows)
         let shelter_map = self.rain_shelter_map(f);
         let spot_vp: [Option<Mat4>; SPOT_SHADOWS] =
-            spot_shadow_views(f, self.shadow_count as usize, shelter_map, self.traced_projectors()).map(|v| v.map(|(_, m)| m));
+            spot_shadow_views(f, self.shadow_count as usize, shelter_map, self.traced_projectors(&f.lights)).map(|v| v.map(|(_, m)| m));
         for (i, m) in cascades.iter().copied().map(Some).chain(spot_vp).enumerate() {
             let Some(m) = m else { continue };
             let u = ShadowU {

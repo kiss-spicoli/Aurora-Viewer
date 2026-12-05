@@ -5512,6 +5512,20 @@ pub(crate) fn traced_count(tuning: crate::RtTuning) -> usize {
     (tuning.lamps as usize).clamp(1, MAX_TRACED_LIGHTS)
 }
 
+/// How many of `lights`, the frame's first, cast traced shadows: those of
+/// [`traced_count`], up to the first that casts none (`no_shadows`, put
+/// last in the list by the viewer). The others still light, unshadowed
+/// (common.wgsl `light_traced`).
+pub(crate) fn traced_of(tuning: crate::RtTuning, lights: &[crate::types::PointLight]) -> usize {
+    let casting = lights.iter().take_while(|l| !l.no_shadows).count();
+    if casting == lights.len() {
+        // as before: the count asked for, whatever the list's length
+        traced_count(tuning)
+    } else {
+        casting.min(traced_count(tuning))
+    }
+}
+
 /// The frame's lights as rt_lights.wgsl reads them, in the frame uniform's
 /// order, as many as cast traced shadows ([`traced_count`]); `places` is
 /// where each was last frame, then where it is. A projector whose shadows
@@ -5521,7 +5535,7 @@ fn traced_lights(lights: &[crate::types::PointLight], places: &mut HashMap<u32, 
     let before = std::mem::take(places);
     lights
         .iter()
-        .take(traced_count(tuning))
+        .take(traced_of(tuning, lights))
         .map(|l| {
             let mut moved = 0.0;
             if l.source_id != 0 {
@@ -5678,7 +5692,7 @@ impl RtShadows {
         // (2: the motion beside the prepass's normals is not read, rt_history.wgsl)
         let normals = round.normal_mode(mesh_normals);
         let tinted = l.points && lt.tinted;
-        let traced = &point_lights[..point_lights.len().min(if l.points { traced_count(tuning) } else { 0 })];
+        let traced = &point_lights[..point_lights.len().min(if l.points { traced_of(tuning, point_lights) } else { 0 })];
         let changed = l
             .changes
             .update(traced, light.sky(), clip_from_world, camera, 1.0 / LIGHTS_HISTORY, valid);
@@ -8287,6 +8301,29 @@ mod tests {
     }
 
     #[test]
+    fn rt_shadows_lights_without_shadows_end_the_traced_ones() {
+        let lamp = |no_shadows: bool| crate::types::PointLight {
+            position: glam::Vec3::ZERO,
+            radius: 10.0,
+            color: glam::Vec3::ONE,
+            falloff: 0.5,
+            projector: None,
+            source_radius: 0.0,
+            source_id: 0,
+            no_shadows,
+        };
+        let tuning = crate::RtTuning::default();
+        let all = traced_count(tuning);
+        // every light casts: the count asked for, as before
+        assert_eq!(traced_of(tuning, &[lamp(false), lamp(false)]), all);
+        assert_eq!(traced_of(tuning, &[]), all);
+        // the traced ones stop at the first that casts none
+        assert_eq!(traced_of(tuning, &[lamp(false), lamp(false), lamp(true)]), 2.min(all));
+        assert_eq!(traced_of(tuning, &[lamp(true), lamp(true)]), 0);
+        assert_eq!(traced_lights(&[lamp(false), lamp(true)], &mut HashMap::new(), tuning).len(), 1);
+    }
+
+    #[test]
     fn rt_shadows_a_light_says_how_far_it_moved() {
         let lamp = |id: u32, x: f32| crate::types::PointLight {
             position: glam::Vec3::new(x, 0.0, 2.0),
@@ -8296,6 +8333,7 @@ mod tests {
             projector: None,
             source_radius: 0.2,
             source_id: id,
+            no_shadows: false,
         };
         let mut places = HashMap::new();
         // a light seen for the first time has not moved
@@ -8335,6 +8373,7 @@ mod tests {
             projector,
             source_radius: 0.4,
             source_id: 3,
+            no_shadows: false,
         };
         let listed = traced_lights(&[light(Some(beam)), light(None)], &mut HashMap::new(), crate::RtTuning::default());
         // the projector: flagged, its frustum's matrix and apex as the

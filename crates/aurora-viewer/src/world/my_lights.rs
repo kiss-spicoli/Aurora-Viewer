@@ -171,6 +171,10 @@ pub struct MyLight {
     /// follow light again, it follows that joint.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub follow_joint: Option<String>,
+    /// The light casts shadows, traced and in a projector's shadow map
+    /// (KStorm's ks_light_shadows): on for a new light, kept while the
+    /// light is switched off.
+    pub cast_shadows: bool,
 }
 
 impl Default for MyLight {
@@ -189,6 +193,7 @@ impl Default for MyLight {
             spot: None,
             kept_spot: None,
             follow_joint: None,
+            cast_shadows: true,
         }
     }
 }
@@ -664,6 +669,19 @@ mod tests {
 
     fn dir(q: Quat) -> Vec3 {
         q * Vec3::NEG_Z
+    }
+
+    #[test]
+    fn a_new_light_casts_shadows_and_keeps_its_choice_switched_off() {
+        let mut light = MyLight::default();
+        assert!(light.cast_shadows);
+        light.cast_shadows = false;
+        light.on = false;
+        light.on = true;
+        assert!(!light.cast_shadows);
+        // a light saved before the switch existed casts shadows
+        let saved: MyLight = serde_json::from_str(r#"{"name":"Old"}"#).expect("a saved light");
+        assert!(saved.cast_shadows);
     }
 
     #[test]

@@ -3197,7 +3197,8 @@ pub fn run_command(ctx: &egui::Context, cmd: &str, panels: &mut Panels) -> BarAc
         "minimap" => panels.minimap = !panels.minimap,
         "worldmap" => toggle("worldmap", &mut panels.world_map),
         "regiontracker" => toggle(super::region_tracker::WINDOW, &mut panels.region_tracker),
-        "my_lights" => toggle(super::my_lights::WINDOW, &mut panels.my_lights),
+        // buried under another window, it comes forward first (KStorm's)
+        "my_lights" => super::widgets::toggle_floater_or_front(ctx, super::my_lights::WINDOW, &mut panels.my_lights),
         "places" => toggle("places", &mut panels.places),
         "search" => toggle(super::search::WINDOW, &mut panels.search),
         "areasearch" => toggle(super::area_search::WINDOW, &mut panels.area_search),

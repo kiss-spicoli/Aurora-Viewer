@@ -355,9 +355,10 @@ impl MyLightsUi {
                 *open = true;
                 self.confirm = Some(Confirm::Delete(id));
             }
+            // opened, or brought to the front when it is open behind others
             Some(BeaconAction::Open(id)) => {
                 self.selected = Some(id);
-                widgets::open_floater(ctx, super::WINDOW, open);
+                widgets::show_floater(ctx, super::WINDOW, open);
             }
             None => {}
         }

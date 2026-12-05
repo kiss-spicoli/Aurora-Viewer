@@ -595,6 +595,8 @@ impl MyLightsUi {
         slider(ui, p, aurora_i18n::tr!("my-lights-radius"), &mut light.radius, 0.1..=20.0);
         slider(ui, p, aurora_i18n::tr!("my-lights-softness"), &mut light.falloff, 0.0..=2.0)
             .on_hover_text(aurora_i18n::tr!("my-lights-softness-help"));
+        widgets::switch_labeled(ui, p, &mut light.cast_shadows, aurora_i18n::tr!("my-lights-cast-shadows"))
+            .on_hover_text(aurora_i18n::tr!("my-lights-cast-shadows-help"));
 
         // the sections' titles say their state, open or closed
         let placement_title = match light.placement {

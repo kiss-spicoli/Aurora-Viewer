@@ -373,6 +373,7 @@ impl Scene {
                     projector,
                     source_radius: o.visual_scale().length() * 0.5,
                     source_id: u32::try_from(idx + 1).unwrap_or(0),
+                    no_shadows: false,
                 },
                 texture,
             });
@@ -381,6 +382,10 @@ impl Scene {
             self.my_light_candidates(world, view, now, &mut mine);
         }
         select_with_mine(&mut lights, &mut mine, view.max_lights);
+        // the lights that cast no shadow last, the others in their order:
+        // the traced shadows are of the list's first lights
+        // (rt_shadows.rs `traced_of`)
+        lights.sort_by_key(|c| c.light.no_shadows);
         for c in &mut lights {
             if let (Some(id), Some(p)) = (c.texture, c.light.projector.as_mut()) {
                 p.texture = self.projected_texture(renderer, c.key, id);
@@ -401,6 +406,7 @@ impl Scene {
         if view.projector_shadows {
             let mut ranked: Vec<(f32, LightKey)> = lights
                 .iter()
+                .filter(|c| !c.light.no_shadows)
                 .filter_map(|Candidate { key, light: l, .. }| {
                     let p = l.projector?;
                     let ahead = view.forward.dot(l.position - eye) > -l.radius;
@@ -560,6 +566,7 @@ impl Scene {
                     // a bulb of no size: nothing of the light's own shadows it
                     source_radius: 0.005,
                     source_id: MINE_SOURCE_ID + n as u32,
+                    no_shadows: !light.cast_shadows,
                 },
                 texture,
             });
@@ -793,6 +800,7 @@ mod tests {
                 projector: None,
                 source_radius: 0.0,
                 source_id: 0,
+                no_shadows: false,
             },
             texture: None,
         }
