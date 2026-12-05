@@ -130,6 +130,19 @@ fn away_region(world: &World, light: &MyLight) -> Option<String> {
     }
 }
 
+/// A list row's label: what the light is, then its name ("Worn Spot: Key").
+pub fn row_label(light: &MyLight) -> String {
+    let worn = matches!(light.placement, Placement::Follow { .. });
+    let name = light.name.clone();
+    match (worn, light.spot.is_some()) {
+        (true, false) => aurora_i18n::tr!("my-lights-row-worn-omni", name = name),
+        (true, true) => aurora_i18n::tr!("my-lights-row-worn-spot", name = name),
+        (false, false) => aurora_i18n::tr!("my-lights-row-fixed-omni", name = name),
+        (false, true) => aurora_i18n::tr!("my-lights-row-fixed-spot", name = name),
+    }
+    .to_owned()
+}
+
 /// Which rows of the list (in its order: away, lit) are beyond the lights
 /// the frame draws, `cap`: those after the first `cap` lit lights here,
 /// lit or not. The frame keeps My Lights in that order
@@ -359,7 +372,7 @@ impl MyLightsUi {
             .iter()
             .map(|l| {
                 let away = away_region(world, l);
-                (l.id, l.name.clone(), away.clone(), l.lit(), list_rank(&l.placement, away.is_some()))
+                (l.id, row_label(l), away.clone(), l.lit(), list_rank(&l.placement, away.is_some()))
             })
             .filter(|(_, _, away, _, _)| self.shown == Shown::All || away.is_none())
             .collect();
@@ -424,7 +437,12 @@ impl MyLightsUi {
                         if switch.clicked() {
                             toggled = Some(*id);
                         } else if row.clicked() {
-                            *selected = Some(*id);
+                            // a second click on the selected light switches it
+                            if *selected == Some(*id) {
+                                toggled = Some(*id);
+                            } else {
+                                *selected = Some(*id);
+                            }
                         }
                     }
                 }
@@ -979,8 +997,14 @@ mod tests {
             }
             texts.into_iter().map(|t| t.source).collect::<Vec<_>>()
         };
-        // (a row's label starts with the room its switch is drawn in)
-        let has = |texts: &[String], wanted: &str| texts.iter().any(|t| t.trim_start_matches(['\u{2003}', '\u{2002}']) == wanted);
+        // (a row's label starts with the room its switch is drawn in,
+        // and reads its kind before its name: "Worn Spot: Key")
+        let has = |texts: &[String], wanted: &str| {
+            texts.iter().any(|t| {
+                let row = t.trim_start_matches(['\u{2003}', '\u{2002}']);
+                row == wanted || row.ends_with(&format!(": {wanted}")) || row.ends_with(&format!("：{wanted}"))
+            })
+        };
 
         // here: the fixed light of a region not shown is left out
         window.select(Some(key_id));
@@ -1029,6 +1053,19 @@ mod tests {
         ];
         rows.sort_by_key(|(placement, away, _)| list_rank(placement, *away));
         assert_eq!(rows.map(|r| r.2), ["worn", "worn 2", "here", "away"]);
+    }
+
+    #[test]
+    fn a_row_reads_the_lights_kind_before_its_name() {
+        let mut light = MyLight {
+            name: "Key".into(),
+            ..MyLight::default()
+        };
+        light.spot = None;
+        assert_eq!(row_label(&light), aurora_i18n::tr!("my-lights-row-worn-omni", name = "Key"));
+        light.spot = Some(my_lights::Spot::default());
+        assert_eq!(row_label(&light), aurora_i18n::tr!("my-lights-row-worn-spot", name = "Key"));
+        assert!(row_label(&light).ends_with("Key"));
     }
 
     #[test]

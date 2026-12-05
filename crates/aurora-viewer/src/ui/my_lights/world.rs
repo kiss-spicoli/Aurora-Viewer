@@ -299,6 +299,9 @@ impl MyLightsUi {
             }
             let editing = self.editing == Some(id);
             response.on_hover_text(name).context_menu(|ui| {
+                if menu::check(ui, p, "bulb-filled", aurora_i18n::tr!("my-lights-on"), lit, true) {
+                    action = Some(BeaconAction::Toggle(id));
+                }
                 let edit = if editing {
                     aurora_i18n::tr!("my-lights-stop-editing")
                 } else {
@@ -314,9 +317,6 @@ impl MyLightsUi {
                 if menu::item(ui, p, "eye-filled", aurora_i18n::tr!("my-lights-look-at")) {
                     action = Some(BeaconAction::LookAt(id));
                 }
-                if menu::check(ui, p, "bulb-filled", aurora_i18n::tr!("my-lights-on"), lit, true) {
-                    action = Some(BeaconAction::Toggle(id));
-                }
                 if menu::item(ui, p, "trash-filled", aurora_i18n::tr!("my-lights-delete-ellipsis")) {
                     action = Some(BeaconAction::Delete(id));
                 }
@@ -327,6 +327,12 @@ impl MyLightsUi {
             });
         }
         match action {
+            // a second click on the selected light switches it on or off
+            Some(BeaconAction::Select(id)) if self.selected == Some(id) => {
+                if let Some(light) = world.my_lights.lights.lights.iter_mut().find(|l| l.id == id) {
+                    light.on = !light.on;
+                }
+            }
             Some(BeaconAction::Select(id)) => {
                 self.selected = Some(id);
                 if self.editing.is_some() {
