@@ -17,7 +17,7 @@ pub struct SpotImage {
     png: &'static [u8],
 }
 
-pub const IMAGES: [SpotImage; 4] = [
+pub const IMAGES: [SpotImage; 5] = [
     SpotImage {
         id: DEFAULT,
         key: "my-lights-image-circle-30-40",
@@ -37,6 +37,11 @@ pub const IMAGES: [SpotImage; 4] = [
         id: Uuid::from_u128(0x6b1c_52e4_7a90_4d3f_9e21_30a4_0c1d_5070),
         key: "my-lights-image-circle-50-70",
         png: include_bytes!("../../../../assets/my_lights/circle-50-70.png"),
+    },
+    SpotImage {
+        id: Uuid::from_u128(0x6b1c_52e4_7a90_4d3f_9e21_30a4_0c1d_7e57),
+        key: "my-lights-image-test-pattern",
+        png: include_bytes!("../../../../assets/my_lights/test-pattern.png"),
     },
 ];
 
@@ -86,11 +91,17 @@ mod tests {
     fn every_spot_image_decodes_square_and_opaque() {
         for image in &IMAGES {
             let (rgba, w, h) = pixels(&image.id).expect("the image decodes");
-            assert_eq!((w, h), (512, 512), "{}", image.key);
+            assert_eq!(w, h, "{}", image.key);
             assert!(rgba.chunks(4).all(|p| p[3] == 255), "{}", image.key);
-            // a soft circle: white in the middle, black in the corners
-            let at = |x: u32, y: u32| rgba[((y * w + x) * 4) as usize];
-            assert_eq!((at(w / 2, h / 2), at(0, 0)), (255, 0), "{}", image.key);
+            let at = |x: u32, y: u32| &rgba[((y * w + x) * 4) as usize..][..3];
+            assert_eq!(at(w / 2, h / 2), [255; 3], "{}", image.key);
+            if image.key.contains("circle") {
+                // a soft circle: white in the middle, black in the corners
+                assert_eq!((w, at(0, 0)), (512, &[0u8; 3][..]), "{}", image.key);
+            } else {
+                // the test pattern: a colour per quarter, so a roll shows
+                assert_eq!((at(0, 0), at(w - 1, h - 1)), (&[230, 40, 40][..], &[230, 210, 40][..]));
+            }
         }
         assert!(pixels(&Uuid::nil()).is_none());
     }

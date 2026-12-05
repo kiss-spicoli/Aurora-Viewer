@@ -245,6 +245,7 @@ written anew for Aurora, without its code. Their authors are thanked here.
 | "Three mighty thunders in row" by Nimlos (https://freesound.org/people/Nimlos/sounds/522025/), cut into five clips and cleaned (built into the executable; changes in [README.md](assets/rain/README.md)) | `assets/rain/thunder-*.ogg` | CC0 1.0 |
 | "Snow 004" from ambientCG (https://ambientcg.com/view?id=Snow004), downscaled and packed (built into the executable; changes in [README.md](assets/snow/README.md)) | `assets/snow/snow-normal-height.png`, `assets/snow/snow-color-roughness.png` | CC0 1.0 |
 | My Lights projector images, made by Kissmy Spicoli for KStorm's KLight, downscaled to greyscale (built into the executable; changes in [README.md](assets/my_lights/README.md)) | `assets/my_lights/circle-30-40.png`, `assets/my_lights/circle-40-50.png`, `assets/my_lights/circle-50-60.png`, `assets/my_lights/circle-50-70.png` | CC0 1.0 |
+| The My Lights test pattern, the offline demo's projector pattern drawn as a picture (Aurora's own) | `assets/my_lights/test-pattern.png` | GPL-3.0-or-later |
 | "Oiiaioooooiai Cat" by Zhuier (https://sketchfab.com/3d-models/oiiaioooooiai-cat-30d27bf7fb224849b76e208a6eccdb36); changed: texture reduced to 1024 x 1024 and packed with the model into one GLB (built into the executable; changes in [README.md](assets/models/README.md)) | `assets/models/spinning-cat.glb` | CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/) |
 
 Fonts keep their own license (the OFL allows bundling them with software under

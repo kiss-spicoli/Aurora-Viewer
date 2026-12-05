@@ -107,6 +107,9 @@ pub struct MyLightPose {
 /// A light that may enter the frame's list.
 #[derive(Debug, Clone, Copy)]
 struct Candidate {
+    /// A My Light worn by our avatar (it follows a joint): it comes before
+    /// every fixed one, in view or not.
+    worn: bool,
     /// Its sphere reaches the main view's frustum.
     in_view: bool,
     /// From the camera to its sphere (calc_light_dist).
@@ -137,20 +140,30 @@ fn gives_light(color: [f32; 4], radius: f32) -> bool {
 /// renderDeferredLighting after that many of mNearbyLights, nearest first
 /// (indra/newview/pipeline.cpp, originally LGPL 2.1, Linden Research); the
 /// list here keeps the lights in view first (#1032), so a small limit keeps
-/// the nearest that are seen rather than one behind the camera.
+/// the nearest that are seen rather than one behind the camera. Worn My
+/// Lights come before all of these.
 fn select(lights: &mut Vec<Candidate>, max: usize) {
     // (unstable: a stable sort allocates a buffer as long as the list)
-    lights.sort_unstable_by(|a, b| b.in_view.cmp(&a.in_view).then(a.dist.total_cmp(&b.dist)).then(a.key.cmp(&b.key)));
+    lights.sort_unstable_by(|a, b| {
+        b.worn
+            .cmp(&a.worn)
+            .then(b.in_view.cmp(&a.in_view))
+            .then(a.dist.total_cmp(&b.dist))
+            .then(a.key.cmp(&b.key))
+    });
     lights.truncate(max.min(MAX_LIGHTS));
 }
 
 /// Put My Lights (`mine`) before the prim lights (`lights`), so the light
-/// limit never drops them: at most `my_lights::MAX_IN_FRAME` of them, chosen
-/// as `select` chooses, then the prim lights in the room left. First in the
-/// list, they also come first for the traced shadows.
+/// limit never drops them: at most `my_lights::MAX_IN_FRAME` of them, in
+/// the My Lights window's order (worn first, then the order they were
+/// added), so that the window can dim the ones left out; then the prim
+/// lights in the room left. First in the list, they also come first for
+/// the traced shadows.
 fn select_with_mine(lights: &mut Vec<Candidate>, mine: &mut Vec<Candidate>, max: usize) {
     let max = max.min(MAX_LIGHTS);
-    select(mine, max.min(crate::world::my_lights::MAX_IN_FRAME));
+    mine.sort_unstable_by(|a, b| b.worn.cmp(&a.worn).then(a.key.cmp(&b.key)));
+    mine.truncate(max.min(crate::world::my_lights::MAX_IN_FRAME));
     select(lights, max - mine.len());
     lights.splice(0..0, mine.drain(..));
 }
@@ -348,6 +361,7 @@ impl Scene {
             // times 3.25 for the PBR punctual intensity (multiPointLightF)
             let color = Vec3::new(l.color[0], l.color[1], l.color[2]) * l.color[3] * 3.25;
             lights.push(Candidate {
+                worn: false,
                 in_view: view.frustum.sphere_visible(position, radius),
                 dist,
                 key: LightKey::Object(idx),
@@ -493,7 +507,8 @@ impl Scene {
             let spot = light.spot.as_ref().map(|spot| {
                 let target = self.joint_frame(world, &agent, &spot.aim_joint, now).map(|(at, _)| at);
                 let aim = |yaw, pitch| my_lights::spot_rotation(position, target, fallback, yaw, pitch, light.fixed_aim());
-                (aim(spot.aim_yaw, spot.aim_pitch), aim(0.0, 0.0))
+                // the handles take the aim without its roll
+                (my_lights::rolled(aim(spot.aim_yaw, spot.aim_pitch), spot.roll), aim(0.0, 0.0))
             });
             poses.push(MyLightPose {
                 index: n,
@@ -532,6 +547,7 @@ impl Scene {
                 ));
             }
             out.push(Candidate {
+                worn: pose.follow.is_some(),
                 in_view: view.frustum.sphere_visible(position, radius),
                 dist,
                 key: LightKey::Mine(n as u16),
@@ -765,6 +781,7 @@ mod tests {
 
     fn candidate(view: &LightView, idx: usize, position: Vec3, radius: f32) -> Candidate {
         Candidate {
+            worn: false,
             in_view: view.frustum.sphere_visible(position, radius * 1.5),
             dist: light_dist(position, radius, view.eye),
             key: LightKey::Object(idx),
@@ -863,7 +880,7 @@ mod tests {
             (0..3).map(LightKey::Mine).collect::<Vec<_>>()
         );
         assert!(my.is_empty());
-        // more than the cap: the nearest eight
+        // more than the cap: the first eight of the window's order
         let (mut lights, mut my) = (crowd(), mine(12));
         select_with_mine(&mut lights, &mut my, MAX_LIGHTS);
         let kept = lights.iter().filter(|c| matches!(c.key, LightKey::Mine(_))).count();
@@ -877,6 +894,12 @@ mod tests {
         let (mut lights, mut my) = (crowd(), mine(3));
         select_with_mine(&mut lights, &mut my, 0);
         assert!(lights.is_empty());
+        // worn lights first: the farthest of twelve, out of view, still kept
+        let (mut lights, mut my) = (crowd(), mine(12));
+        my[11].worn = true;
+        my[11].in_view = false;
+        select_with_mine(&mut lights, &mut my, MAX_LIGHTS);
+        assert_eq!(lights[0].key, LightKey::Mine(11));
     }
 
     #[test]

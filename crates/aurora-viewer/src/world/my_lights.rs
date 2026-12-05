@@ -1,4 +1,4 @@
-﻿// Original copyright notices of the code this file ports or follows, from the
+// Original copyright notices of the code this file ports or follows, from the
 // AyaneStorm and KStorm viewer sources (indra/, both built on Firestorm):
 //   newview/aslightrig.cpp, newview/aslightrig.h
 //     no copyright line in its header: written by chanayane (AyaneStorm),
@@ -119,6 +119,9 @@ pub struct Spot {
     pub aim_fixed: bool,
     pub aim_heading: f32,
     pub aim_elevation: f32,
+    /// Degrees the image turns about the beam, -180 to 180 (`rolled`).
+    /// Aurora's own: KStorm's image always stands upright.
+    pub roll: f32,
 }
 
 impl Default for Spot {
@@ -134,6 +137,7 @@ impl Default for Spot {
             aim_fixed: false,
             aim_heading: 0.0,
             aim_elevation: -90.0,
+            roll: 0.0,
         }
     }
 }
@@ -490,6 +494,12 @@ pub fn spot_rotation(
     (base * offset).normalize()
 }
 
+/// A spot's rotation with its image turned `roll_deg` about the beam:
+/// counter-clockwise as seen from behind the light, the beam unchanged.
+pub fn rolled(rotation: Quat, roll_deg: f32) -> Quat {
+    (rotation * Quat::from_rotation_z(roll_deg.to_radians())).normalize()
+}
+
 /// The follow placement that puts a light at `at` (render space), around
 /// a joint at `joint_pos` turned `joint_rot`: [`follow_position`] inverted.
 /// The light's handles move it, and the window's sliders follow: distance
@@ -519,8 +529,8 @@ pub const MAX_FOLLOW_HEIGHT: f32 = 10.0;
 /// The joints a light made a follow light may take, the nearest one when
 /// it followed none before (the window's aim joints).
 pub const FOLLOW_JOINTS: [&str; 13] = [
-    "mNeck",
     "mHead",
+    "mNeck",
     "mChest",
     "mTorso",
     "mPelvis",
@@ -699,6 +709,23 @@ mod tests {
     }
 
     #[test]
+    fn a_fixed_light_keeps_its_place_in_the_world_whatever_region_the_avatar_is_in() {
+        // fixed in a region, then seen from its eastern neighbour after a
+        // teleport: the same place in the world, 256 m further west
+        let at = Vec3::new(40.0, 200.0, 25.0);
+        let Placement::Fixed { base, offset, .. } = fixed_at(1, "Plaza", "agni", (256_000, 256_000), at) else {
+            panic!("a fixed placement")
+        };
+        assert!(close(fixed_position((256_000, 256_000), base, offset), at));
+        assert!(close(
+            fixed_position((256_256, 256_000), base, offset),
+            at - Vec3::new(256.0, 0.0, 0.0)
+        ));
+        // and back home, unchanged
+        assert!(close(fixed_position((256_000, 256_000), base, offset), at));
+    }
+
+    #[test]
     fn a_fixed_light_sleeps_while_its_home_region_is_not_loaded() {
         assert!(home_loaded("Plaza", "agni", Some("Plaza"), "Agni"));
         assert!(!home_loaded("Plaza", "agni", None, "agni"));
@@ -776,6 +803,17 @@ mod tests {
         assert_eq!(light.fixed_aim(), Some((30.0, -90.0)));
         light.spot.as_mut().expect("a spot").aim_fixed = false;
         assert_eq!(light.fixed_aim(), None);
+    }
+
+    #[test]
+    fn a_roll_turns_the_image_and_leaves_the_beam() {
+        let q = spot_rotation(Vec3::new(2.0, 0.0, 1.5), Some(Vec3::new(0.0, 0.0, 1.5)), Vec3::ZERO, 0.0, 0.0, None);
+        let r = rolled(q, 90.0);
+        assert!(close(dir(r), dir(q)));
+        // the image's up axis turns to where its left was
+        assert!(close(r * Vec3::Y, q * Vec3::NEG_X));
+        assert!(close(dir(rolled(q, 180.0)), dir(q)));
+        assert!(close(rolled(q, 0.0) * Vec3::Y, q * Vec3::Y));
     }
 
     #[test]

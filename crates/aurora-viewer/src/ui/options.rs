@@ -789,6 +789,13 @@ impl OptionsUi {
         self.reveal = Some((Page::Camera, 1, aurora_i18n::tr!("ui-options-camera-unrestricted-camera")));
     }
 
+    /// Opens Preferences › Graphics › Light on its nearby lights (the My
+    /// Lights window's Light Preferences).
+    pub fn open_lights(&mut self) {
+        self.open(Page::Graphics, 1);
+        self.reveal = Some((Page::Graphics, 1, aurora_i18n::tr!("ui-options-max-nearby-lights")));
+    }
+
     /// Opens Preferences › Layout on the windows' title bars (a title bar's
     /// right-click menu, `title_buttons`).
     pub fn open_title_bars(&mut self) {

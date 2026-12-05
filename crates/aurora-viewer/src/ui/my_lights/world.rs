@@ -41,7 +41,7 @@ use crate::ui::{menu, widgets};
 use crate::world::World;
 use crate::world::my_lights::{self, MyLight, Placement};
 use egui::{Align2, Color32, Id, Sense, Stroke, Vec2};
-use glam::{Quat, Vec3};
+use glam::{Mat4, Quat, Vec3};
 use uuid::Uuid;
 
 /// A beacon's dot (points) and the area a click on it takes.
@@ -100,6 +100,35 @@ fn beacon_id(id: Uuid) -> Id {
     Id::unique(("my_light_beacon", id))
 }
 
+fn edge_id(id: Uuid) -> Id {
+    Id::unique(("my_light_edge", id))
+}
+
+/// How far from the screen's sides an edge marker sits (points).
+const EDGE_INSET: f32 = 28.0;
+
+/// The marker of a light off screen or behind the camera: where it sits on
+/// the screen's edge, `inset` points in, and the direction it points
+/// (screen space, y down); none while the light is on screen. Aurora's
+/// own: KStorm draws beacons on screen only.
+pub fn edge_marker(view_proj: Mat4, at: Vec3, screen: egui::Rect, inset: f32) -> Option<(egui::Pos2, Vec2)> {
+    let c = view_proj * at.extend(1.0);
+    if c.w > 0.05 && (c.x / c.w).abs() <= 1.0 && (c.y / c.w).abs() <= 1.0 {
+        return None;
+    }
+    // the clip coordinates before the divide keep the light's true side,
+    // even behind the camera, where dividing by a negative w mirrors it
+    let half = screen.size() * 0.5;
+    let mut dir = Vec2::new(c.x * half.x, -c.y * half.y);
+    if dir.length_sq() < 1e-6 {
+        // straight behind: point down, where turning round starts
+        dir = Vec2::new(0.0, 1.0);
+    }
+    let room = (half - Vec2::splat(inset)).max(Vec2::ZERO);
+    let k = (room.x / dir.x.abs().max(1e-6)).min(room.y / dir.y.abs().max(1e-6));
+    Some((screen.center() + dir * k, dir.normalized()))
+}
+
 fn handles_id() -> Id {
     Id::unique("my_light_handles")
 }
@@ -151,7 +180,17 @@ impl MyLightsUi {
     /// The lights in the world: beacons while the window is open, the
     /// set's "Show beacons" is on or a light is edited; the handles of the
     /// edited light. `poses` are the lit lights' (`Scene::my_light_poses`).
-    pub fn world(&mut self, ctx: &egui::Context, p: &Palette, proj: &Projector, world: &mut World, poses: &[MyLightPose], open: &mut bool) {
+    #[allow(clippy::too_many_arguments)]
+    pub fn world(
+        &mut self,
+        ctx: &egui::Context,
+        p: &Palette,
+        proj: &Projector,
+        eye: Vec3,
+        world: &mut World,
+        poses: &[MyLightPose],
+        open: &mut bool,
+    ) {
         let set = &world.my_lights.lights;
         if self.editing.is_some_and(|id| !set.lights.iter().any(|l| l.id == id)) {
             self.stop_editing();
@@ -169,7 +208,9 @@ impl MyLightsUi {
                 continue;
             };
             let color = light_color(light);
-            if let Some(rotation) = pose.rotation
+            let lit = light.lit();
+            if lit
+                && let Some(rotation) = pose.rotation
                 && let Some((tip, _)) = proj.project(pose.position + rotation * Vec3::NEG_Z * aim_length(light))
             {
                 painter.line_segment([at, tip], Stroke::new(2.0, color));
@@ -178,16 +219,70 @@ impl MyLightsUi {
             if chosen {
                 painter.circle_stroke(at, DOT + 4.0, Stroke::new(2.0, p.violet_light));
             }
-            painter.circle_filled(at, DOT, color);
-            painter.circle_stroke(at, DOT, Stroke::new(1.0, p.bar));
+            if lit {
+                painter.circle_filled(at, DOT, color);
+                painter.circle_stroke(at, DOT, Stroke::new(1.0, p.bar));
+            } else {
+                // a light switched off: a ring where it is, to find it again
+                painter.circle_stroke(at, DOT, Stroke::new(2.0, color.gamma_multiply(0.6)));
+            }
         }
-        // the clicks: a beacon's own, never a walk to where it is
+        // the lights off screen: a marker on the edge, toward each, with its
+        // name and distance; a click brings the camera to it
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(proj.width, proj.height) / proj.ppp);
         let mut action = None;
         for pose in poses {
             let Some(light) = world.my_lights.lights.lights.get(pose.index) else {
                 continue;
             };
-            let Some((at, _)) = proj.project(pose.position) else {
+            let Some((at, dir)) = edge_marker(proj.view_proj, pose.position, screen, EDGE_INSET) else {
+                continue;
+            };
+            let color = light_color(light);
+            let side = Vec2::new(-dir.y, dir.x);
+            let tip = at + dir * 9.0;
+            painter.add(egui::Shape::convex_polygon(
+                vec![tip, at - dir * 3.0 + side * 6.0, at - dir * 3.0 - side * 6.0],
+                if light.lit() { color } else { color.gamma_multiply(0.6) },
+                Stroke::new(1.0, p.bar),
+            ));
+            if self.selected == Some(light.id) {
+                painter.circle_stroke(at, 12.0, Stroke::new(2.0, p.violet_light));
+            }
+            let metres = pose.position.distance(eye);
+            let label = aurora_i18n::tr!(
+                "my-lights-edge-label",
+                name = light.name.clone(),
+                metres = f64::from(metres.round())
+            );
+            // the label sits inward of the arrow, never off the screen
+            let anchor = if dir.x.abs() > dir.y.abs() {
+                if dir.x > 0.0 { Align2::RIGHT_CENTER } else { Align2::LEFT_CENTER }
+            } else if dir.y > 0.0 {
+                Align2::CENTER_BOTTOM
+            } else {
+                Align2::CENTER_TOP
+            };
+            painter.text(at - dir * 14.0, anchor, label, egui::FontId::proportional(12.0), p.ink);
+            let id = light.id;
+            widgets::solid_background(ctx, edge_id(id));
+            let response = egui::Area::new(edge_id(id))
+                .order(egui::Order::Background)
+                .pivot(Align2::CENTER_CENTER)
+                .fixed_pos(at)
+                .constrain(false)
+                .show(ctx, |ui| ui.allocate_response(Vec2::splat(PICK), Sense::click()))
+                .inner;
+            if response.on_hover_text(aurora_i18n::tr!("my-lights-edge-help")).clicked() {
+                action = Some(BeaconAction::LookAt(id));
+            }
+        }
+        // the clicks: a beacon's own, never a walk to where it is
+        for pose in poses {
+            let Some(light) = world.my_lights.lights.lights.get(pose.index) else {
+                continue;
+            };
+            let Some((at, _)) = proj.project(pose.position).filter(|(at, _)| screen.contains(*at)) else {
                 continue;
             };
             let (id, lit, name) = (light.id, light.on, light.name.clone());
@@ -216,6 +311,9 @@ impl MyLightsUi {
                         BeaconAction::Edit(id)
                     });
                 }
+                if menu::item(ui, p, "eye-filled", aurora_i18n::tr!("my-lights-look-at")) {
+                    action = Some(BeaconAction::LookAt(id));
+                }
                 if menu::check(ui, p, "bulb-filled", aurora_i18n::tr!("my-lights-on"), lit, true) {
                     action = Some(BeaconAction::Toggle(id));
                 }
@@ -236,6 +334,10 @@ impl MyLightsUi {
                 }
             }
             Some(BeaconAction::Edit(id)) => self.edit(id),
+            Some(BeaconAction::LookAt(id)) => {
+                self.selected = Some(id);
+                self.look_at = Some(id);
+            }
             Some(BeaconAction::StopEditing) => self.stop_editing(),
             Some(BeaconAction::Toggle(id)) => {
                 if let Some(light) = world.my_lights.lights.lights.iter_mut().find(|l| l.id == id) {
@@ -484,6 +586,7 @@ impl MyLightsUi {
 
 enum BeaconAction {
     Select(Uuid),
+    LookAt(Uuid),
     Edit(Uuid),
     StopEditing,
     Toggle(Uuid),
@@ -558,6 +661,32 @@ fn aim_light(light: &mut MyLight, start: &DragStart, pose: &MyLightPose, forward
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A camera at the origin looking along +X, Z up, 90 degrees across.
+    fn camera() -> Mat4 {
+        glam::camera::rh::proj::directx::perspective_infinite_reverse(std::f32::consts::FRAC_PI_2, 1.0, 0.1)
+            * glam::camera::rh::view::look_at_mat4(Vec3::ZERO, Vec3::X, Vec3::Z)
+    }
+
+    #[test]
+    fn a_light_off_screen_has_a_marker_on_the_edge_toward_it() {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(800.0, 800.0));
+        // in front: no marker
+        assert_eq!(edge_marker(camera(), Vec3::new(50.0, 0.0, 0.0), screen, 28.0), None);
+        // far to the left: on the left edge, pointing left
+        let (at, dir) = edge_marker(camera(), Vec3::new(10.0, 40.0, 0.0), screen, 28.0).expect("a marker");
+        assert!((at.x - 28.0).abs() < 0.5 && (at.y - 400.0).abs() < 0.5, "{at:?}");
+        assert!(dir.x < -0.99);
+        // high up: on the top edge
+        let (at, dir) = edge_marker(camera(), Vec3::new(10.0, 0.0, 40.0), screen, 28.0).expect("a marker");
+        assert!((at.y - 28.0).abs() < 0.5 && dir.y < -0.99, "{at:?}");
+        // behind and to the right: the marker is on the right, not mirrored left
+        let (at, dir) = edge_marker(camera(), Vec3::new(-10.0, -5.0, 0.0), screen, 28.0).expect("a marker");
+        assert!(at.x > 700.0 && dir.x > 0.9, "{at:?} {dir:?}");
+        // straight behind: pointing down
+        let (_, dir) = edge_marker(camera(), Vec3::new(-10.0, 0.0, 0.0), screen, 28.0).expect("a marker");
+        assert!(dir.y > 0.99);
+    }
     use crate::world::my_lights::Spot;
 
     fn pose(rotation: Option<Quat>) -> MyLightPose {

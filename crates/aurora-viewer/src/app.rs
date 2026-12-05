@@ -20477,9 +20477,27 @@ impl App {
                             .collect();
                         crate::ui::my_lights::apply_switch(&mut self.world, switch, &poses, &joints);
                     }
-                    let poses = self.scene.my_light_poses(&self.world, now, false);
-                    self.my_lights_ui
-                        .world(&ctx, &p, projector, &mut self.world, &poses, &mut self.panels.my_lights);
+                    // every light, lit or not: one switched off keeps a beacon
+                    let poses = self.scene.my_light_poses(&self.world, now, true);
+                    // Look at: the camera goes to the light, as the context
+                    // menu's Zoom goes to an object (Camera::zoom_to)
+                    if let Some(id) = self.my_lights_ui.take_look_at()
+                        && let Some(pose) = poses
+                            .iter()
+                            .find(|pose| self.world.my_lights.lights.lights.get(pose.index).is_some_and(|l| l.id == id))
+                    {
+                        self.camera
+                            .zoom_to(pose.position, None, &mut self.world.agent, &self.settings.camera);
+                    }
+                    self.my_lights_ui.world(
+                        &ctx,
+                        &p,
+                        projector,
+                        self.camera.position,
+                        &mut self.world,
+                        &poses,
+                        &mut self.panels.my_lights,
+                    );
                 }
                 if !bare {
                     self.build.draw_world_guides(
@@ -23461,8 +23479,19 @@ impl App {
                     eye: self.camera.position,
                     focus: Some(self.camera.target),
                 };
-                self.my_lights_ui
-                    .show(&ctx, &p, &mut self.world, &mut self.panels.my_lights, &camera_spot, &self.ui_images);
+                self.my_lights_ui.show(
+                    &ctx,
+                    &p,
+                    &mut self.world,
+                    &mut self.panels.my_lights,
+                    &camera_spot,
+                    &self.ui_images,
+                    self.settings.local_light_count as usize,
+                );
+                if self.my_lights_ui.take_light_preferences() {
+                    ui::widgets::open_floater(&ctx, ui::options::WINDOW, &mut self.panels.settings);
+                    self.options_ui.open_lights();
+                }
                 self.world.my_lights.save_changes();
                 for wa in wm {
                     match wa {

@@ -35,8 +35,8 @@ pub const WINDOW: &str = "my_lights";
 /// The joints a spot aims at, as KStorm's aim list (ks_light_aim_joint),
 /// with their label keys.
 const AIM_JOINTS: [(&str, &str); 13] = [
-    ("mNeck", "my-lights-joint-neck"),
     ("mHead", "my-lights-joint-head"),
+    ("mNeck", "my-lights-joint-neck"),
     ("mChest", "my-lights-joint-chest"),
     ("mTorso", "my-lights-joint-torso"),
     ("mPelvis", "my-lights-joint-pelvis"),
@@ -51,11 +51,13 @@ const AIM_JOINTS: [(&str, &str); 13] = [
 ];
 
 /// A follow light's presets (ASFloaterMyLights::onPresetHead, onPresetChest,
-/// onPresetBack): joint, distance, height, azimuth.
+/// onPresetBack): joint, distance, height, azimuth. Their joints and
+/// azimuths are KStorm's; the distance and height (1.5 m out, 1 m up) are
+/// Aurora's, for a key light rather than KStorm's close fill.
 const PRESETS: [(&str, &str, f32, f32, f32); 3] = [
-    ("my-lights-preset-head", "mHead", 0.4, 0.0, 0.0),
-    ("my-lights-preset-chest", "mChest", 0.5, 0.0, 0.0),
-    ("my-lights-preset-back", "mChest", 0.5, 0.0, 180.0),
+    ("my-lights-preset-head", "mHead", 1.5, 1.0, 0.0),
+    ("my-lights-preset-chest", "mChest", 1.5, 1.0, 0.0),
+    ("my-lights-preset-back", "mChest", 1.5, 1.0, 180.0),
 ];
 
 /// Which lights the list shows.
@@ -99,6 +101,15 @@ pub struct MyLightsUi {
     /// A Follow / Fixed switch asked for, which the app carries out with
     /// where the light is now (`apply_switch`).
     switch: Option<world::Switch>,
+    /// The main region last seen: after a teleport the list shows the
+    /// lights here again (ASFloaterMyLights' filter after a teleport).
+    region: Option<u64>,
+    /// A light to bring the camera to (`take_look_at`).
+    look_at: Option<Uuid>,
+    /// Light Preferences was pressed (`take_light_preferences`).
+    light_preferences: bool,
+    /// Preferences › Graphics › Light's "Maximum nearby lights".
+    max_nearby: usize,
     /// Images the window shows, for the app to fetch.
     pub wanted_images: std::collections::HashSet<Uuid>,
 }
@@ -116,6 +127,37 @@ fn away_region(world: &World, light: &MyLight) -> Option<String> {
                 .any(|r| my_lights::home_loaded(region_name, grid, Some(&r.name), &current_grid));
             (!loaded).then(|| region_name.clone())
         }
+    }
+}
+
+/// Which rows of the list (in its order: away, lit) are beyond the lights
+/// the frame draws, `cap`: those after the first `cap` lit lights here,
+/// lit or not. The frame keeps My Lights in that order
+/// (`scene::lights::select_with_mine`). Lights away are not counted.
+pub fn beyond_cap(rows: &[(bool, bool)], cap: usize) -> Vec<bool> {
+    let mut lit_before = 0;
+    rows.iter()
+        .map(|&(away, lit)| {
+            if away {
+                return false;
+            }
+            let beyond = lit_before >= cap;
+            if lit {
+                lit_before += 1;
+            }
+            beyond
+        })
+        .collect()
+}
+
+/// A light's place in the list: worn (following a joint) first, as they
+/// come first in the frame too, then the fixed lights here, then those of
+/// other regions; within each, the order they were added.
+pub fn list_rank(placement: &Placement, away: bool) -> u8 {
+    match placement {
+        Placement::Follow { .. } => 0,
+        Placement::Fixed { .. } if !away => 1,
+        Placement::Fixed { .. } => 2,
     }
 }
 
@@ -202,8 +244,14 @@ impl MyLightsUi {
         open: &mut bool,
         camera: &CameraSpot,
         images: &std::collections::HashMap<Uuid, egui::TextureHandle>,
+        max_nearby: usize,
     ) {
+        self.max_nearby = max_nearby;
         self.pick_texture(ctx, p, world, images);
+        if self.region != world.main_region {
+            self.region = world.main_region;
+            self.shown = Shown::Here;
+        }
         if !*open {
             return;
         }
@@ -221,6 +269,16 @@ impl MyLightsUi {
             });
         });
         self.dialogs(ctx, p, world);
+    }
+
+    /// The light whose place the camera should go and look at, once.
+    pub fn take_look_at(&mut self) -> Option<Uuid> {
+        self.look_at.take()
+    }
+
+    /// Light Preferences was pressed: open Preferences › Graphics › Light.
+    pub fn take_light_preferences(&mut self) -> bool {
+        std::mem::take(&mut self.light_preferences)
     }
 
     /// The Follow / Fixed switch the window asks for, once.
@@ -273,6 +331,19 @@ impl MyLightsUi {
                 widgets::switch_labeled(ui, p, &mut set.beacons, aurora_i18n::tr!("my-lights-beacons"))
                     .on_hover_text(aurora_i18n::tr!("my-lights-beacons-help"));
             });
+            if widgets::action_button(
+                &mut cols[1],
+                p,
+                "adjustments-filled",
+                aurora_i18n::tr!("my-lights-light-preferences"),
+                ActionKind::Flat,
+                Vec2::new(0.0, 24.0),
+            )
+            .on_hover_text(aurora_i18n::tr!("my-lights-light-preferences-help"))
+            .clicked()
+            {
+                self.light_preferences = true;
+            }
         });
     }
 
@@ -281,14 +352,29 @@ impl MyLightsUi {
             widgets::radio_value(ui, p, &mut self.shown, Shown::Here, aurora_i18n::tr!("my-lights-shown-here"));
             widgets::radio_value(ui, p, &mut self.shown, Shown::All, aurora_i18n::tr!("my-lights-shown-all"));
         });
-        let rows: Vec<(Uuid, String, Option<String>, bool)> = world
+        let mut rows: Vec<(Uuid, String, Option<String>, bool, u8)> = world
             .my_lights
             .lights
             .lights
             .iter()
-            .map(|l| (l.id, l.name.clone(), away_region(world, l), l.lit()))
-            .filter(|(_, _, away, _)| self.shown == Shown::All || away.is_none())
+            .map(|l| {
+                let away = away_region(world, l);
+                (l.id, l.name.clone(), away.clone(), l.lit(), list_rank(&l.placement, away.is_some()))
+            })
+            .filter(|(_, _, away, _, _)| self.shown == Shown::All || away.is_none())
             .collect();
+        // worn lights first, then the fixed ones here, then those away
+        rows.sort_by_key(|row| row.4);
+        // the frame draws the first `cap` lit lights of that order: the
+        // others are dimmed, lit or not (one switched on there would not show)
+        let cap = self.max_nearby.min(my_lights::MAX_IN_FRAME);
+        let beyond = beyond_cap(&rows.iter().map(|r| (r.2.is_some(), r.3)).collect::<Vec<_>>(), cap);
+        let beyond_tip = if self.max_nearby < my_lights::MAX_IN_FRAME {
+            aurora_i18n::tr!("my-lights-beyond-nearby", count = self.max_nearby as i64).to_owned()
+        } else {
+            aurora_i18n::tr!("my-lights-beyond-cap", count = my_lights::MAX_IN_FRAME as i64).to_owned()
+        };
+        let mut toggled = None;
         egui::Frame::NONE.show(ui, |ui| {
             ui.set_min_height(120.0);
             if rows.is_empty() {
@@ -299,23 +385,61 @@ impl MyLightsUi {
             let selected = &mut self.selected;
             let left = list_split(rows.len());
             ui.columns(2, |cols| {
-                for (col, part) in cols.iter_mut().zip([&rows[..left], &rows[left..]]) {
-                    for (id, name, away, lit) in part {
+                for (col, (start, part)) in cols.iter_mut().zip([(0, &rows[..left]), (left, &rows[left..])]) {
+                    for (k, (id, name, away, lit, _)) in part.iter().enumerate() {
                         let mut text = name.clone();
-                        if !lit {
-                            text = aurora_i18n::tr!("my-lights-row-off", name = text).to_owned();
-                        }
                         if let Some(region) = away {
                             text = aurora_i18n::tr!("my-lights-row-away", name = text, region = region.clone()).to_owned();
                         }
-                        let row = col.add(egui::Button::selectable(*selected == Some(*id), text).truncate());
-                        if row.clicked() {
+                        let dim = beyond[start + k];
+                        let color = if dim { p.muted_dim } else { p.ink };
+                        // room on the left for the light's switch, drawn in the row
+                        let label = RichText::new(format!("\u{2003}\u{2002}{text}")).color(color);
+                        let mut row = col.add(egui::Button::selectable(*selected == Some(*id), label).truncate());
+                        let switch_rect =
+                            egui::Rect::from_center_size(egui::pos2(row.rect.left() + 13.0, row.rect.center().y), Vec2::splat(18.0));
+                        let switch = col
+                            .interact(switch_rect, egui::Id::unique(("my_light_row_switch", *id)), egui::Sense::click())
+                            .on_hover_text(if *lit {
+                                aurora_i18n::tr!("my-lights-row-switch-off")
+                            } else {
+                                aurora_i18n::tr!("my-lights-row-switch-on")
+                            });
+                        let icon = if *lit { "bulb-filled" } else { "bulb-off" };
+                        if let Some(t) = super::icons::global(icon) {
+                            let tint = match (*lit, dim) {
+                                (true, false) => p.violet_light,
+                                _ => p.muted,
+                            };
+                            col.painter().image(
+                                t.id(),
+                                egui::Rect::from_center_size(switch_rect.center(), Vec2::splat(14.0)),
+                                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                                tint,
+                            );
+                        }
+                        if dim {
+                            row = row.on_hover_text(beyond_tip.clone());
+                        }
+                        if switch.clicked() {
+                            toggled = Some(*id);
+                        } else if row.clicked() {
                             *selected = Some(*id);
                         }
                     }
                 }
             });
         });
+        // a light switched on comes forward with its settings; one switched
+        // off leaves the selection as it is
+        if let Some(id) = toggled
+            && let Some(light) = world.my_lights.lights.lights.iter_mut().find(|l| l.id == id)
+        {
+            light.on = !light.on;
+            if light.on {
+                self.selected = Some(id);
+            }
+        }
         ui.horizontal_wrapped(|ui| {
             let size = Vec2::new(0.0, 26.0);
             if widgets::action_button(ui, p, "plus", aurora_i18n::tr!("common-add"), ActionKind::Flat, size).clicked() {
@@ -381,6 +505,11 @@ impl MyLightsUi {
             let name = world.regions.get(&r).map(|reg| reg.name.clone()).unwrap_or_default();
             (r, name, world.grid_of(r).unwrap_or_default(), world.main_origin())
         });
+        // a light of another region has no place here to look at
+        let here_now = self
+            .selected
+            .and_then(|id| world.my_lights.lights.lights.iter().find(|l| l.id == id))
+            .is_some_and(|l| away_region(world, l).is_none());
         let Some(light) = self
             .selected
             .and_then(|id| world.my_lights.lights.lights.iter_mut().find(|l| l.id == id))
@@ -391,10 +520,15 @@ impl MyLightsUi {
         let slider = super::environment::slider;
         ui.horizontal(|ui| {
             ui.label(aurora_i18n::tr!("my-lights-name"));
-            ui.add(egui::TextEdit::singleline(&mut light.name).desired_width(200.0).char_limit(63));
+            // 30 characters, all shown; more typed are ignored
+            ui.add(egui::TextEdit::singleline(&mut light.name).desired_width(260.0).char_limit(30));
         });
         ui.horizontal(|ui| {
-            widgets::switch_labeled(ui, p, &mut light.on, aurora_i18n::tr!("my-lights-on"));
+            ui.label(aurora_i18n::tr!("my-lights-color"));
+            let mut c = srgb_bytes(light.color);
+            if widgets::color_button(ui, p, ("my_lights_color", light.id), &mut c, false).changed() {
+                light.color = srgb_floats(c);
+            }
             ui.add_space(12.0);
             // the handles in the world, and their tool (Ctrl and Ctrl +
             // Shift choose rotate and stretch while held, as for objects)
@@ -415,6 +549,16 @@ impl MyLightsUi {
                     self.edit(light.id);
                 }
             }
+            if ui
+                .add_enabled_ui(here_now, |ui| {
+                    widgets::action_button(ui, p, "eye-filled", aurora_i18n::tr!("my-lights-look-at"), ActionKind::Flat, size)
+                        .on_hover_text(aurora_i18n::tr!("my-lights-look-at-help"))
+                })
+                .inner
+                .clicked()
+            {
+                self.look_at = Some(light.id);
+            }
         });
         if self.editing == Some(light.id) {
             ui.horizontal(|ui| {
@@ -429,13 +573,6 @@ impl MyLightsUi {
                 );
             });
         }
-        ui.horizontal(|ui| {
-            ui.label(aurora_i18n::tr!("my-lights-color"));
-            let mut c = srgb_bytes(light.color);
-            if widgets::color_button(ui, p, ("my_lights_color", light.id), &mut c, false).changed() {
-                light.color = srgb_floats(c);
-            }
-        });
         intensity_slider(ui, p, &mut light.intensity).on_hover_text(aurora_i18n::tr!("my-lights-intensity-help"));
         slider(ui, p, aurora_i18n::tr!("my-lights-radius"), &mut light.radius, 0.1..=20.0);
         slider(ui, p, aurora_i18n::tr!("my-lights-softness"), &mut light.falloff, 0.0..=2.0)
@@ -722,34 +859,16 @@ fn spot(
             slider(ui, p, aurora_i18n::tr!("my-lights-aim-yaw"), &mut shown.aim_yaw, -90.0..=90.0);
             slider(ui, p, aurora_i18n::tr!("my-lights-aim-pitch"), &mut shown.aim_pitch, -90.0..=90.0);
         }
+        // the image's turn about the beam, in steps of 5 degrees
+        if slider(ui, p, aurora_i18n::tr!("my-lights-roll"), &mut shown.roll, -180.0..=180.0).changed() {
+            shown.roll = ((shown.roll / 5.0).round() * 5.0).clamp(-180.0, 180.0);
+        }
         let mut fov = shown.fov.to_degrees();
         if slider(ui, p, aurora_i18n::tr!("my-lights-fov"), &mut fov, 1.0..=170.0).changed() {
             shown.fov = fov.to_radians();
         }
         slider(ui, p, aurora_i18n::tr!("my-lights-focus"), &mut shown.focus, -20.0..=20.0);
         slider(ui, p, aurora_i18n::tr!("my-lights-ambiance"), &mut shown.ambiance, 0.0..=1.0);
-        // the images built into the viewer, a click each
-        ui.horizontal(|ui| {
-            ui.label(aurora_i18n::tr!("my-lights-images"));
-            for image in &IMAGES {
-                if crate::build::ui::texture_swatch(
-                    ui,
-                    p,
-                    images,
-                    wanted,
-                    Some(image.id),
-                    aurora_i18n::text(image.key),
-                    40.0,
-                    false,
-                    is_spot,
-                )
-                .on_hover_text(aurora_i18n::tr!("my-lights-images-help"))
-                .clicked()
-                {
-                    shown.texture = Some(image.id);
-                }
-            }
-        });
         // the projector image (ks_light_spot_texture): none, a white cone
         ui.horizontal(|ui| {
             ui.label(aurora_i18n::tr!("my-lights-texture"));
@@ -777,6 +896,28 @@ fn spot(
                 .clicked()
             {
                 shown.texture = None;
+            }
+        });
+        // the images built into the viewer, a click each
+        ui.horizontal(|ui| {
+            ui.label(aurora_i18n::tr!("my-lights-images"));
+            for image in &IMAGES {
+                if crate::build::ui::texture_swatch(
+                    ui,
+                    p,
+                    images,
+                    wanted,
+                    Some(image.id),
+                    aurora_i18n::text(image.key),
+                    40.0,
+                    false,
+                    is_spot,
+                )
+                .on_hover_text(aurora_i18n::tr!("my-lights-images-help"))
+                .clicked()
+                {
+                    shown.texture = Some(image.id);
+                }
             }
         });
     });
@@ -833,19 +974,20 @@ mod tests {
             let mut texts = Vec::new();
             for _ in 0..30 {
                 texts = frames.run(Vec::new(), |ui| {
-                    window.show(ui.ctx(), &p, world, &mut true, &camera, &Default::default())
+                    window.show(ui.ctx(), &p, world, &mut true, &camera, &Default::default(), 8)
                 });
             }
             texts.into_iter().map(|t| t.source).collect::<Vec<_>>()
         };
-        let has = |texts: &[String], wanted: &str| texts.iter().any(|t| t == wanted);
+        // (a row's label starts with the room its switch is drawn in)
+        let has = |texts: &[String], wanted: &str| texts.iter().any(|t| t.trim_start_matches(['\u{2003}', '\u{2002}']) == wanted);
 
         // here: the fixed light of a region not shown is left out
         window.select(Some(key_id));
         let texts = draw(&mut window, &mut world);
         assert!(has(&texts, aurora_i18n::tr!("my-lights-title")), "{texts:?}");
         assert!(has(&texts, "Key"));
-        assert!(has(&texts, &aurora_i18n::tr!("my-lights-row-off", name = "Rim")));
+        assert!(has(&texts, "Rim"));
         assert!(!texts.iter().any(|t| t.contains("Floor")), "{texts:?}");
         assert!(has(&texts, aurora_i18n::tr!("my-lights-placement-follow")));
         assert!(has(&texts, aurora_i18n::tr!("my-lights-spot-true")));
@@ -867,6 +1009,44 @@ mod tests {
         let texts = draw(&mut window, &mut world);
         assert!(has(&texts, &aurora_i18n::tr!("my-lights-confirm-delete", name = "Floor")));
         assert_eq!(world.my_lights.lights.lights.len(), 3);
+    }
+
+    #[test]
+    fn worn_lights_head_the_list_then_those_here_then_those_away() {
+        let fixed = Placement::Fixed {
+            region: 0,
+            region_name: "Plaza".into(),
+            grid: "agni".into(),
+            base: [0.0; 3],
+            offset: [0.0; 3],
+        };
+        let worn = Placement::default();
+        let mut rows = [
+            (&fixed, true, "away"),
+            (&fixed, false, "here"),
+            (&worn, false, "worn"),
+            (&worn, false, "worn 2"),
+        ];
+        rows.sort_by_key(|(placement, away, _)| list_rank(placement, *away));
+        assert_eq!(rows.map(|r| r.2), ["worn", "worn 2", "here", "away"]);
+    }
+
+    #[test]
+    fn the_lights_past_the_frames_limit_are_dimmed_lit_or_not() {
+        // (away, lit), in the list's order
+        let rows = [
+            (false, true),
+            (false, false),
+            (false, true),
+            (false, true),
+            (true, true),
+            (false, false),
+        ];
+        // two drawn: the first two lit; the off one between them is not past
+        assert_eq!(beyond_cap(&rows, 2), [false, false, false, true, false, true]);
+        assert_eq!(beyond_cap(&rows, 8), [false; 6]);
+        // none drawn: every light here is past the limit, none away
+        assert_eq!(beyond_cap(&rows, 0), [true, true, true, true, false, true]);
     }
 
     #[test]
