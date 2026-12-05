@@ -19,15 +19,16 @@
 //! and KStorm's dark, eye, background, freeze and poser controls.
 
 use super::widgets::{self, ActionKind, Floater};
+use crate::scene::spot_images::IMAGES;
 use crate::theme::Palette;
 use crate::world::World;
-use crate::world::my_lights::{self, MAX_FIXED_OFFSET, MAX_INTENSITY, MyLight, Placement, Spot};
+use crate::world::my_lights::{self, MAX_FIXED_OFFSET, MAX_INTENSITY, MyLight, Placement};
 use egui::{RichText, Vec2};
 use glam::Vec3;
 use uuid::Uuid;
 
 mod world;
-pub use world::LightTool;
+pub use world::{LightTool, apply_switch};
 
 pub const WINDOW: &str = "my_lights";
 
@@ -92,6 +93,14 @@ pub struct MyLightsUi {
     gizmo: crate::ik_edit::gizmo::Gizmo,
     drag_start: Option<world::DragStart>,
     stretch: Option<world::StretchDrag>,
+    /// The projector image's picker, and the light it chooses for.
+    picker: super::texture_picker::TexturePicker,
+    picking_for: Option<Uuid>,
+    /// A Follow / Fixed switch asked for, which the app carries out with
+    /// where the light is now (`apply_switch`).
+    switch: Option<world::Switch>,
+    /// Images the window shows, for the app to fetch.
+    pub wanted_images: std::collections::HashSet<Uuid>,
 }
 
 /// Where a light is, for the list: here, away in a region not loaded, or
@@ -185,7 +194,16 @@ impl MyLightsUi {
         self.selected = id;
     }
 
-    pub fn show(&mut self, ctx: &egui::Context, p: &Palette, world: &mut World, open: &mut bool, camera: &CameraSpot) {
+    pub fn show(
+        &mut self,
+        ctx: &egui::Context,
+        p: &Palette,
+        world: &mut World,
+        open: &mut bool,
+        camera: &CameraSpot,
+        images: &std::collections::HashMap<Uuid, egui::TextureHandle>,
+    ) {
+        self.pick_texture(ctx, p, world, images);
         if !*open {
             return;
         }
@@ -199,10 +217,46 @@ impl MyLightsUi {
                 widgets::divider(ui, p);
                 self.list(ui, p, world);
                 widgets::divider(ui, p);
-                self.selected_light(ui, p, world, camera);
+                self.selected_light(ui, p, world, camera, images);
             });
         });
         self.dialogs(ctx, p, world);
+    }
+
+    /// The Follow / Fixed switch the window asks for, once.
+    pub fn take_switch(&mut self) -> Option<world::Switch> {
+        self.switch.take()
+    }
+
+    /// The projector image's picker: any texture or snapshot of the
+    /// inventory, as Firestorm's for a prim's projector in world
+    /// (LLPanelVolume::getState: PERM_NONE but on an attachment) and
+    /// KStorm's (floater_as_my_lights.xml); the image is only drawn here,
+    /// never sent, and its id is shown only where the picker's own rule
+    /// allows it. "None" and "Blank" give a plain white cone.
+    fn pick_texture(
+        &mut self,
+        ctx: &egui::Context,
+        p: &Palette,
+        world: &mut World,
+        images: &std::collections::HashMap<Uuid, egui::TextureHandle>,
+    ) {
+        if let Some(asset) = self.picker.show(ctx, p, world, images)
+            && let Some(id) = self.picking_for
+            && let Some(spot) = world
+                .my_lights
+                .lights
+                .lights
+                .iter_mut()
+                .find(|l| l.id == id)
+                .and_then(|l| l.spot.as_mut())
+        {
+            spot.texture = (!asset.is_nil() && asset != aurora_prim::te::BLANK_TEXTURE).then_some(asset);
+        }
+        if !self.picker.open {
+            self.picking_for = None;
+        }
+        self.wanted_images.extend(self.picker.wanted_images.drain());
     }
 
     fn header(&mut self, ui: &mut egui::Ui, p: &Palette, world: &mut World) {
@@ -315,7 +369,14 @@ impl MyLightsUi {
         });
     }
 
-    fn selected_light(&mut self, ui: &mut egui::Ui, p: &Palette, world: &mut World, camera: &CameraSpot) {
+    fn selected_light(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &Palette,
+        world: &mut World,
+        camera: &CameraSpot,
+        images: &std::collections::HashMap<Uuid, egui::TextureHandle>,
+    ) {
         let here = world.main_region.map(|r| {
             let name = world.regions.get(&r).map(|reg| reg.name.clone()).unwrap_or_default();
             (r, name, world.grid_of(r).unwrap_or_default(), world.main_origin())
@@ -385,17 +446,28 @@ impl MyLightsUi {
             Placement::Follow { .. } => aurora_i18n::tr!("my-lights-placement-follow"),
             Placement::Fixed { .. } => aurora_i18n::tr!("my-lights-placement-fixed"),
         };
+        let mut switch = None;
         widgets::collapsing(ui, p, "my_lights_placement", placement_title, true, |ui| {
-            placement(ui, p, light, here.as_ref(), camera);
+            switch = placement(ui, p, light, here.as_ref(), camera);
         });
+        if switch.is_some() {
+            self.switch = switch;
+        }
         let spot_title = if light.spot.is_some() {
             aurora_i18n::tr!("my-lights-spot-true")
         } else {
             aurora_i18n::tr!("my-lights-spot-false")
         };
-        widgets::collapsing(ui, p, "my_lights_spot", spot_title, true, |ui| {
-            spot(ui, p, light);
-        });
+        let wanted = &mut self.wanted_images;
+        let pick = widgets::collapsing(ui, p, "my_lights_spot", spot_title, true, |ui| spot(ui, p, light, images, wanted))
+            .body
+            .unwrap_or(false);
+        if pick {
+            self.picking_for = Some(light.id);
+            let current = light.spot.as_ref().and_then(|s| s.texture).unwrap_or_default();
+            self.picker
+                .open_with_defaults(aurora_i18n::tr!("my-lights-texture"), current, None, true);
+        }
     }
 
     fn dialogs(&mut self, ctx: &egui::Context, p: &Palette, world: &mut World) {
@@ -486,7 +558,7 @@ fn placement(
     light: &mut MyLight,
     here: Option<&(u64, String, String, Option<(u32, u32)>)>,
     camera: &CameraSpot,
-) {
+) -> Option<world::Switch> {
     let slider = super::environment::slider;
     let follow = matches!(light.placement, Placement::Follow { .. });
     let mut want_follow = follow;
@@ -494,13 +566,21 @@ fn placement(
         widgets::radio_value(ui, p, &mut want_follow, true, aurora_i18n::tr!("my-lights-follow"));
         widgets::radio_value(ui, p, &mut want_follow, false, aurora_i18n::tr!("my-lights-fixed"));
     });
-    // a light made fixed starts where the camera looks, or where it is
-    // (KStorm freezes it where it shines now: ASLightRig::makeFixedHere)
+    // the light stays where it is, as ASLightRig::makeFixedHere freezes
+    // it where it shines; the app knows where that is (`apply_switch`)
+    let mut switch = None;
     if want_follow != follow {
         if want_follow {
-            light.placement = Placement::default();
+            switch = Some(world::Switch::ToFollow(light.id));
         } else if let Some((region, name, grid, Some(origin))) = here {
-            light.placement = my_lights::fixed_at(*region, name, grid, *origin, camera.focus.unwrap_or(camera.eye));
+            switch = Some(world::Switch::ToFixed {
+                id: light.id,
+                region: *region,
+                region_name: name.clone(),
+                grid: grid.clone(),
+                origin: *origin,
+                fallback: camera.focus.unwrap_or(camera.eye),
+            });
         }
     }
     match &mut light.placement {
@@ -520,8 +600,20 @@ fn placement(
                     }
                 }
             });
-            slider(ui, p, aurora_i18n::tr!("my-lights-distance"), distance, 0.05..=3.0);
-            slider(ui, p, aurora_i18n::tr!("my-lights-height"), height, -2.0..=2.0);
+            slider(
+                ui,
+                p,
+                aurora_i18n::tr!("my-lights-distance"),
+                distance,
+                my_lights::MIN_FOLLOW_DISTANCE..=my_lights::MAX_FOLLOW_DISTANCE,
+            );
+            slider(
+                ui,
+                p,
+                aurora_i18n::tr!("my-lights-height"),
+                height,
+                -my_lights::MAX_FOLLOW_HEIGHT..=my_lights::MAX_FOLLOW_HEIGHT,
+            );
             slider(ui, p, aurora_i18n::tr!("my-lights-azimuth"), azimuth, 0.0..=359.9);
         }
         Placement::Fixed { region_name, .. } => {
@@ -560,21 +652,30 @@ fn placement(
             }
         }
     }
+    switch
 }
 
 /// The light's spot: on or off, what it aims at, and its cone. The rows
 /// stay visible and dimmed while the light is not a spot.
-fn spot(ui: &mut egui::Ui, p: &Palette, light: &mut MyLight) {
+/// Returns whether the projector image's swatch was clicked.
+fn spot(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    light: &mut MyLight,
+    images: &std::collections::HashMap<Uuid, egui::TextureHandle>,
+    wanted: &mut std::collections::HashSet<Uuid>,
+) -> bool {
+    let mut pick = false;
     let slider = super::environment::slider;
     let mut is_spot = light.spot.is_some();
     if widgets::switch_labeled(ui, p, &mut is_spot, aurora_i18n::tr!("my-lights-spotlight")).changed() {
-        light.spot = is_spot.then(Spot::default);
+        light.set_spot(is_spot);
     }
-    let fixed_placement = matches!(light.placement, Placement::Fixed { .. });
     let mut shown = light.spot.clone().unwrap_or_default();
     ui.add_enabled_ui(is_spot, |ui| {
-        // "Fixed aim" is offered to a fixed light only (ks_light_aim_joint)
-        let current = if shown.aim_fixed && fixed_placement {
+        // "Fixed aim" (ks_light_aim_joint): KStorm offers it to a fixed
+        // light only; here to every light, so a placement switch keeps it
+        let current = if shown.aim_fixed {
             aurora_i18n::tr!("my-lights-aim-fixed").to_owned()
         } else {
             AIM_JOINTS
@@ -587,10 +688,9 @@ fn spot(ui: &mut egui::Ui, p: &Palette, light: &mut MyLight) {
             egui::ComboBox::from_id_salt("my_lights_aim")
                 .selected_text(current)
                 .show_ui(ui, |ui| {
-                    if fixed_placement
-                        && ui
-                            .selectable_label(shown.aim_fixed, aurora_i18n::tr!("my-lights-aim-fixed"))
-                            .clicked()
+                    if ui
+                        .selectable_label(shown.aim_fixed, aurora_i18n::tr!("my-lights-aim-fixed"))
+                        .clicked()
                     {
                         shown.aim_fixed = true;
                     }
@@ -603,7 +703,7 @@ fn spot(ui: &mut egui::Ui, p: &Palette, light: &mut MyLight) {
                     }
                 });
         });
-        if shown.aim_fixed && fixed_placement {
+        if shown.aim_fixed {
             slider(
                 ui,
                 p,
@@ -628,10 +728,62 @@ fn spot(ui: &mut egui::Ui, p: &Palette, light: &mut MyLight) {
         }
         slider(ui, p, aurora_i18n::tr!("my-lights-focus"), &mut shown.focus, -20.0..=20.0);
         slider(ui, p, aurora_i18n::tr!("my-lights-ambiance"), &mut shown.ambiance, 0.0..=1.0);
+        // the images built into the viewer, a click each
+        ui.horizontal(|ui| {
+            ui.label(aurora_i18n::tr!("my-lights-images"));
+            for image in &IMAGES {
+                if crate::build::ui::texture_swatch(
+                    ui,
+                    p,
+                    images,
+                    wanted,
+                    Some(image.id),
+                    aurora_i18n::text(image.key),
+                    40.0,
+                    false,
+                    is_spot,
+                )
+                .on_hover_text(aurora_i18n::tr!("my-lights-images-help"))
+                .clicked()
+                {
+                    shown.texture = Some(image.id);
+                }
+            }
+        });
+        // the projector image (ks_light_spot_texture): none, a white cone
+        ui.horizontal(|ui| {
+            ui.label(aurora_i18n::tr!("my-lights-texture"));
+            let built_in = IMAGES.iter().find(|image| Some(image.id) == shown.texture);
+            let caption = match (built_in, shown.texture) {
+                (Some(image), _) => aurora_i18n::text(image.key),
+                (None, Some(_)) => aurora_i18n::tr!("my-lights-texture-image"),
+                (None, None) => aurora_i18n::tr!("my-lights-texture-none"),
+            };
+            if crate::build::ui::texture_swatch(ui, p, images, wanted, shown.texture, caption, 64.0, false, is_spot)
+                .on_hover_text(aurora_i18n::tr!("my-lights-texture-help"))
+                .clicked()
+            {
+                pick = true;
+            }
+            if shown.texture.is_some()
+                && widgets::action_button(
+                    ui,
+                    p,
+                    "x",
+                    aurora_i18n::tr!("my-lights-texture-clear"),
+                    ActionKind::Flat,
+                    Vec2::new(0.0, 24.0),
+                )
+                .clicked()
+            {
+                shown.texture = None;
+            }
+        });
     });
     if is_spot && light.spot.as_ref() != Some(&shown) {
         light.spot = Some(shown);
     }
+    pick
 }
 
 #[cfg(test)]
@@ -654,7 +806,7 @@ mod tests {
         let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
         let key = MyLight {
             name: "Key".to_owned(),
-            spot: Some(Spot::default()),
+            spot: Some(my_lights::Spot::default()),
             ..MyLight::default()
         };
         let rim = MyLight {
@@ -680,7 +832,9 @@ mod tests {
             // a window opening fades in over its first frames
             let mut texts = Vec::new();
             for _ in 0..30 {
-                texts = frames.run(Vec::new(), |ui| window.show(ui.ctx(), &p, world, &mut true, &camera));
+                texts = frames.run(Vec::new(), |ui| {
+                    window.show(ui.ctx(), &p, world, &mut true, &camera, &Default::default())
+                });
             }
             texts.into_iter().map(|t| t.source).collect::<Vec<_>>()
         };

@@ -11062,6 +11062,7 @@ impl App {
         images.extend(self.place_images.drain());
         images.extend(self.land_ui.wanted_images.drain());
         images.extend(self.experience_profile_ui.wanted_images.drain());
+        images.extend(self.my_lights_ui.wanted_images.drain());
         images.extend(self.region_ui.wanted_images.drain());
         images.extend(self.buy_land_ui.wanted_images.drain());
         images.extend(self.contacts_ui.wanted_images.drain());
@@ -20461,7 +20462,22 @@ impl App {
                     ui::portals::labels(&ctx, &p, &self.world, projector);
                     self.director_world(&ctx, &p, projector);
                     // My Lights' beacons and the handles of the light edited
-                    let poses = self.scene.my_light_poses(&self.world, std::time::Instant::now());
+                    let now = std::time::Instant::now();
+                    if let Some(switch) = self.my_lights_ui.take_switch() {
+                        // where every light and joint is now: a switch keeps its light's place
+                        let poses = self.scene.my_light_poses(&self.world, now, true);
+                        let agent = self.world.agent_id;
+                        let joints: Vec<_> = crate::world::my_lights::FOLLOW_JOINTS
+                            .iter()
+                            .filter_map(|name| {
+                                self.scene
+                                    .joint_frame(&self.world, &agent, name, now)
+                                    .map(|(at, turn)| (*name, at, turn))
+                            })
+                            .collect();
+                        crate::ui::my_lights::apply_switch(&mut self.world, switch, &poses, &joints);
+                    }
+                    let poses = self.scene.my_light_poses(&self.world, now, false);
                     self.my_lights_ui
                         .world(&ctx, &p, projector, &mut self.world, &poses, &mut self.panels.my_lights);
                 }
@@ -23446,7 +23462,7 @@ impl App {
                     focus: Some(self.camera.target),
                 };
                 self.my_lights_ui
-                    .show(&ctx, &p, &mut self.world, &mut self.panels.my_lights, &camera_spot);
+                    .show(&ctx, &p, &mut self.world, &mut self.panels.my_lights, &camera_spot, &self.ui_images);
                 self.world.my_lights.save_changes();
                 for wa in wm {
                     match wa {

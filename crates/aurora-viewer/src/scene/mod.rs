@@ -112,6 +112,7 @@ pub mod sound_occlusion;
 pub mod sound_reverb;
 pub mod sounds;
 pub mod spinning_cat;
+pub mod spot_images;
 pub mod still_check;
 pub mod surface_area;
 mod sync_check;

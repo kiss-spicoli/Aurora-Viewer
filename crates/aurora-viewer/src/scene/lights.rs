@@ -439,7 +439,7 @@ impl Scene {
     /// frustum that of a 0.01 m prim projector, as KStorm's light object.
     /// Where each lit My Light is this frame and where its spot points:
     /// shared by the frame's lights, their beacons and their handles.
-    pub fn my_light_poses(&self, world: &World, now: Instant) -> Vec<MyLightPose> {
+    pub fn my_light_poses(&self, world: &World, now: Instant, unlit: bool) -> Vec<MyLightPose> {
         use crate::world::my_lights::{self, Placement};
         let agent = world.agent_id;
         let avatar = world
@@ -453,7 +453,7 @@ impl Scene {
         let grid = world.main_region.and_then(|h| world.grid_of(h)).unwrap_or_default();
         let mut poses = Vec::new();
         for (n, light) in world.my_lights.lights.lights.iter().enumerate().take(usize::from(u16::MAX)) {
-            if !light.lit() {
+            if !light.lit() && !unlit {
                 continue;
             }
             let mut follow = None;
@@ -508,7 +508,7 @@ impl Scene {
 
     fn my_light_candidates(&self, world: &World, view: &LightView, now: Instant, out: &mut Vec<Candidate>) {
         use crate::world::my_lights;
-        for pose in self.my_light_poses(world, now) {
+        for pose in self.my_light_poses(world, now, false) {
             let (n, position) = (pose.index, pose.position);
             let light = &world.my_lights.lights.lights[n];
             let (radius, falloff) = my_lights::reach_and_falloff(light.radius, light.falloff);

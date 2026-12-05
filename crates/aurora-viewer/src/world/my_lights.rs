@@ -1,4 +1,4 @@
-// Original copyright notices of the code this file ports or follows, from the
+﻿// Original copyright notices of the code this file ports or follows, from the
 // AyaneStorm and KStorm viewer sources (indra/, both built on Firestorm):
 //   newview/aslightrig.cpp, newview/aslightrig.h
 //     no copyright line in its header: written by chanayane (AyaneStorm),
@@ -79,7 +79,7 @@ pub enum Placement {
         region_name: String,
         grid: String,
         base: [f64; 3],
-        /// World axes, each clamped to ±`MAX_FIXED_OFFSET`.
+        /// World axes, each clamped to Â±`MAX_FIXED_OFFSET`.
         offset: [f32; 3],
     },
 }
@@ -110,7 +110,8 @@ pub struct Spot {
     pub fov: f32,
     pub focus: f32,
     pub ambiance: f32,
-    /// Projected texture; none is plain white (IMG_WHITE).
+    /// Projected texture; none is plain white (IMG_WHITE). A new spot
+    /// takes the first built-in image (`scene::spot_images::DEFAULT`).
     pub texture: Option<Uuid>,
     /// A fixed spot may aim along a fixed world direction instead of at
     /// the joint (KStorm's fixed aim): compass `aim_heading` (0 = north, 90
@@ -129,7 +130,7 @@ impl Default for Spot {
             fov: std::f32::consts::FRAC_PI_2,
             focus: 0.0,
             ambiance: 0.0,
-            texture: None,
+            texture: Some(crate::scene::spot_images::DEFAULT),
             aim_fixed: false,
             aim_heading: 0.0,
             aim_elevation: -90.0,
@@ -158,6 +159,14 @@ pub struct MyLight {
     pub radius: f32,
     pub falloff: f32,
     pub spot: Option<Spot>,
+    /// The spot's settings while the light is a point light, so that
+    /// turning the spot back on finds its aim, cone and image again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kept_spot: Option<Spot>,
+    /// The joint the light followed before it was made fixed: made a
+    /// follow light again, it follows that joint.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub follow_joint: Option<String>,
 }
 
 impl Default for MyLight {
@@ -174,6 +183,8 @@ impl Default for MyLight {
             radius: 5.0,
             falloff: 1.0,
             spot: None,
+            kept_spot: None,
+            follow_joint: None,
         }
     }
 }
@@ -185,10 +196,71 @@ impl MyLight {
         self.on && self.rig_on
     }
 
-    /// The fixed spot aims along a world direction (ASLightRig::usesFixedAim).
+    /// The spot aims along a world direction (ASLightRig::usesFixedAim).
+    /// KStorm offers it to a fixed light only; here a follow light may
+    /// keep it too, so that switching the placement never turns the beam.
     pub fn fixed_aim(&self) -> Option<(f32, f32)> {
         let spot = self.spot.as_ref().filter(|s| s.aim_fixed)?;
-        matches!(self.placement, Placement::Fixed { .. }).then_some((spot.aim_heading, spot.aim_elevation))
+        Some((spot.aim_heading, spot.aim_elevation))
+    }
+
+    /// Turn the spot on or off, keeping its settings while it is off.
+    pub fn set_spot(&mut self, on: bool) {
+        if on && self.spot.is_none() {
+            self.spot = Some(self.kept_spot.take().unwrap_or_default());
+        } else if !on && let Some(spot) = self.spot.take() {
+            self.kept_spot = Some(spot);
+        }
+    }
+
+    /// Make the light fixed where it is (`at`, render space of the main
+    /// region): its base takes that position and its offsets start at
+    /// zero, as ASLightRig::makeFixedHere freezes a light where it
+    /// shines. Its colour, intensity, reach and spot are untouched, and
+    /// the joint it followed is remembered.
+    pub fn make_fixed(&mut self, region: u64, region_name: &str, grid: &str, origin: (u32, u32), at: Vec3) {
+        if let Placement::Follow { joint, .. } = &self.placement {
+            self.follow_joint = Some(joint.clone());
+        }
+        self.placement = fixed_at(region, region_name, grid, origin, at);
+    }
+
+    /// Make the light follow a joint, from where it is (`at`, when its
+    /// region is loaded): the joint it followed before, else the joint
+    /// nearest to it among `joints` (name, position, rotation), else the
+    /// chest; its distance, height and azimuth put it where it was, within
+    /// the follow ranges. Everything else is untouched.
+    pub fn make_follow(&mut self, at: Option<Vec3>, joints: &[(&str, Vec3, Quat)]) {
+        if matches!(self.placement, Placement::Follow { .. }) {
+            return;
+        }
+        let nearest = || {
+            let at = at?;
+            joints
+                .iter()
+                .min_by(|a, b| a.1.distance_squared(at).total_cmp(&b.1.distance_squared(at)))
+                .map(|j| j.0.to_owned())
+        };
+        let joint = self
+            .follow_joint
+            .take()
+            .or_else(nearest)
+            .unwrap_or_else(|| FALLBACK_JOINT.to_owned());
+        let frame = joints
+            .iter()
+            .find(|j| j.0 == joint)
+            .or_else(|| joints.iter().find(|j| j.0 == FALLBACK_JOINT));
+        // where it was, or the default placement's place when it is not here
+        let (distance, height, azimuth) = match (at, frame) {
+            (Some(at), Some(&(_, pos, rot))) => follow_from(pos, rot, at),
+            _ => (0.5, 0.0, 0.0),
+        };
+        self.placement = Placement::Follow {
+            joint,
+            distance,
+            height,
+            azimuth,
+        };
     }
 }
 
@@ -322,7 +394,7 @@ pub fn follow_position(joint_pos: Vec3, joint_rot: Quat, distance: f32, height: 
     joint_pos + joint_rot * offset
 }
 
-/// An offset clamped to ±`MAX_FIXED_OFFSET` per axis
+/// An offset clamped to Â±`MAX_FIXED_OFFSET` per axis
 /// (ASLightRig::setFixedOffset).
 pub fn clamp_offset(offset: [f32; 3]) -> [f32; 3] {
     offset.map(|v| {
@@ -438,13 +510,32 @@ pub fn follow_from(joint_pos: Vec3, joint_rot: Quat, at: Vec3) -> (f32, f32, f32
     )
 }
 
-/// The window's ranges of a follow light (floater_as_my_lights.xml).
+/// The window's ranges of a follow light. KStorm's are 3 m and Â±2 m
+/// (floater_as_my_lights.xml); here they reach a fixed light's Â±10 m, so
+/// that a fixed light made a follow light stays where it is.
 pub const MIN_FOLLOW_DISTANCE: f32 = 0.05;
-pub const MAX_FOLLOW_DISTANCE: f32 = 3.0;
-pub const MAX_FOLLOW_HEIGHT: f32 = 2.0;
+pub const MAX_FOLLOW_DISTANCE: f32 = 10.0;
+pub const MAX_FOLLOW_HEIGHT: f32 = 10.0;
+/// The joints a light made a follow light may take, the nearest one when
+/// it followed none before (the window's aim joints).
+pub const FOLLOW_JOINTS: [&str; 13] = [
+    "mNeck",
+    "mHead",
+    "mChest",
+    "mTorso",
+    "mPelvis",
+    "mShoulderLeft",
+    "mShoulderRight",
+    "mWristLeft",
+    "mWristRight",
+    "mKneeLeft",
+    "mKneeRight",
+    "mFootLeft",
+    "mFootRight",
+];
 
 /// A fixed light moved by `delta` (metres): the offset takes the move
-/// while it stays within ±`MAX_FIXED_OFFSET`, and what goes past it moves
+/// while it stays within Â±`MAX_FIXED_OFFSET`, and what goes past it moves
 /// the base, so a drag never meets a wall and the sliders stay at their
 /// end (decided for Aurora: KStorm moves a fixed light with its sliders
 /// only).
@@ -460,7 +551,7 @@ pub fn fixed_moved(base: [f64; 3], offset: [f32; 3], delta: Vec3) -> ([f64; 3], 
     (base, offset)
 }
 
-/// The aim offsets (yaw, pitch: degrees, within ±90 as the window's
+/// The aim offsets (yaw, pitch: degrees, within Â±90 as the window's
 /// sliders) that turn a spot whose base rotation (no offset) is `base` to
 /// point along `forward`: [`spot_rotation`]'s offset inverted. A spot
 /// aimed at a joint keeps following it; its handles change the offsets.
@@ -475,7 +566,7 @@ pub fn aim_offsets(base: Quat, forward: Vec3) -> (f32, f32) {
 }
 
 /// A fixed aim's compass heading (degrees, 0..360 from north, clockwise)
-/// and elevation (−90..90) for a direction: [`spot_rotation`]'s fixed aim
+/// and elevation (âˆ’90..90) for a direction: [`spot_rotation`]'s fixed aim
 /// inverted.
 pub fn heading_elevation(forward: Vec3) -> (f32, f32) {
     let Some(f) = forward.try_normalize() else {
@@ -554,6 +645,11 @@ mod tests {
 
     fn close(a: Vec3, b: Vec3) -> bool {
         a.distance(b) < 1e-4
+    }
+
+    /// Positions some hundred metres out, through f64 and back.
+    fn near(a: Vec3, b: Vec3) -> bool {
+        a.distance(b) < 1e-3
     }
 
     fn dir(q: Quat) -> Vec3 {
@@ -666,7 +762,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_fixed_spot_uses_a_fixed_aim() {
+    fn a_spot_keeps_its_fixed_aim_whatever_its_placement() {
         let mut light = MyLight {
             spot: Some(Spot {
                 aim_fixed: true,
@@ -675,15 +771,115 @@ mod tests {
             }),
             ..MyLight::default()
         };
-        assert_eq!(light.fixed_aim(), None);
-        light.placement = Placement::Fixed {
-            region: 0,
-            region_name: "Plaza".into(),
-            grid: "agni".into(),
-            base: [0.0; 3],
-            offset: [0.0; 3],
-        };
         assert_eq!(light.fixed_aim(), Some((30.0, -90.0)));
+        light.make_fixed(0, "Plaza", "agni", (256_000, 256_000), Vec3::new(10.0, 20.0, 30.0));
+        assert_eq!(light.fixed_aim(), Some((30.0, -90.0)));
+        light.spot.as_mut().expect("a spot").aim_fixed = false;
+        assert_eq!(light.fixed_aim(), None);
+    }
+
+    #[test]
+    fn a_spot_turned_off_and_on_again_finds_its_settings() {
+        let spot = Spot {
+            aim_joint: "mHead".into(),
+            aim_yaw: 25.0,
+            fov: 0.5,
+            texture: Some(Uuid::from_u128(7)),
+            ..Spot::default()
+        };
+        let mut light = MyLight {
+            spot: Some(spot.clone()),
+            ..MyLight::default()
+        };
+        light.set_spot(false);
+        assert_eq!(light.spot, None);
+        light.set_spot(true);
+        assert_eq!(light.spot, Some(spot));
+        assert_eq!(light.kept_spot, None);
+        // a light never a spot starts with the default one
+        let mut plain = MyLight::default();
+        plain.set_spot(true);
+        assert_eq!(plain.spot, Some(Spot::default()));
+    }
+
+    fn joints() -> Vec<(&'static str, Vec3, Quat)> {
+        vec![
+            ("mChest", Vec3::new(100.0, 100.0, 21.4), Quat::from_rotation_z(0.7)),
+            ("mHead", Vec3::new(100.0, 100.0, 22.0), Quat::from_rotation_z(0.7)),
+            ("mFootLeft", Vec3::new(100.1, 100.0, 20.1), Quat::from_rotation_z(0.2)),
+        ]
+    }
+
+    fn position(light: &MyLight, joints: &[(&str, Vec3, Quat)]) -> Vec3 {
+        match &light.placement {
+            Placement::Follow {
+                joint,
+                distance,
+                height,
+                azimuth,
+            } => {
+                let (_, at, turn) = joints.iter().find(|j| j.0 == joint).expect("its joint");
+                follow_position(*at, *turn, *distance, *height, *azimuth)
+            }
+            Placement::Fixed { base, offset, .. } => fixed_position((256_000, 256_000), *base, *offset),
+        }
+    }
+
+    #[test]
+    fn switching_follow_and_fixed_keeps_the_light_where_it_is() {
+        let joints = joints();
+        let mut light = MyLight {
+            placement: Placement::Follow {
+                joint: "mHead".into(),
+                distance: 1.2,
+                height: 0.3,
+                azimuth: 40.0,
+            },
+            intensity: 2.5,
+            radius: 7.0,
+            ..MyLight::default()
+        };
+        let before = position(&light, &joints);
+        light.make_fixed(0, "Plaza", "agni", (256_000, 256_000), before);
+        let Placement::Fixed { offset, .. } = light.placement else {
+            panic!("a fixed light")
+        };
+        assert_eq!(offset, [0.0; 3]);
+        assert!(near(position(&light, &joints), before));
+        assert_eq!(light.follow_joint.as_deref(), Some("mHead"));
+        // back to following: the same joint, the same place
+        light.make_follow(Some(before), &joints);
+        assert!(matches!(&light.placement, Placement::Follow { joint, .. } if joint == "mHead"));
+        assert!(near(position(&light, &joints), before));
+        assert_eq!((light.intensity, light.radius), (2.5, 7.0));
+    }
+
+    #[test]
+    fn a_light_fixed_from_the_start_follows_the_joint_nearest_to_it() {
+        let joints = joints();
+        let mut light = MyLight::default();
+        let at = Vec3::new(100.5, 100.2, 20.3);
+        light.make_fixed(0, "Plaza", "agni", (256_000, 256_000), at);
+        light.follow_joint = None;
+        light.make_follow(Some(at), &joints);
+        assert!(matches!(&light.placement, Placement::Follow { joint, .. } if joint == "mFootLeft"));
+        assert!(near(position(&light, &joints), at));
+        // 9 m away still reaches; away from its region, it takes the default place
+        let far = Vec3::new(108.0, 104.0, 21.4);
+        light.make_fixed(0, "Plaza", "agni", (256_000, 256_000), far);
+        light.make_follow(Some(far), &joints);
+        assert!(near(position(&light, &joints), far));
+        light.make_fixed(0, "Plaza", "agni", (256_000, 256_000), far);
+        light.make_follow(None, &joints);
+        assert!(matches!(
+            light.placement,
+            Placement::Follow {
+                distance: 0.5,
+                height: 0.0,
+                azimuth: 0.0,
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -713,7 +909,7 @@ mod tests {
             );
         }
         // past the sliders' ends: distance and height stop there
-        let far = follow_position(joint, turn, 9.0, 5.0, 45.0);
+        let far = follow_position(joint, turn, 15.0, 12.0, 45.0);
         let (d, h, _) = follow_from(joint, turn, far);
         assert_eq!((d, h), (MAX_FOLLOW_DISTANCE, MAX_FOLLOW_HEIGHT));
         assert_eq!(follow_from(joint, turn, joint), (MIN_FOLLOW_DISTANCE, 0.0, 0.0));

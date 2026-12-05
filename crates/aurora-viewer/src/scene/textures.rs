@@ -1377,7 +1377,7 @@ impl PreviewSource {
         if let Some(image) = self.local {
             return Some(image);
         }
-        if let Some((rgba, width, height)) = crate::demo::local_texture(&id) {
+        if let Some((rgba, width, height)) = super::spot_images::built_in(&id) {
             return Some(Arc::new(aurora_render::preview::Image {
                 size: [width, height],
                 rgba: rgba.into(),
@@ -1510,7 +1510,7 @@ impl PreviewSource {
             return Some(image(1, 1, rgba.to_vec()));
         }
         if self.procedural
-            && let Some((pixels, w, h)) = crate::demo::local_texture(&id)
+            && let Some((pixels, w, h)) = super::spot_images::built_in(&id)
         {
             return Some(image(w, h, pixels));
         }
@@ -1902,11 +1902,11 @@ impl TextureStreamer {
         if let Some(slot) = self.acquire_known(id, &source) {
             return slot;
         }
-        // Procedural textures belong only to the offline demo.
-        if let Some((px, w, h)) = crate::demo::local_texture(&id) {
+        // Textures the viewer makes: the demo's, and My Lights' spot images.
+        if let Some((px, w, h)) = super::spot_images::built_in(&id) {
             let alpha = super::jobs::classify_alpha(&px);
             let pick_mask = (alpha != AlphaKind::Opaque).then(|| PickMask::from_rgba(w, h, &px)).flatten();
-            let levels = mips_for(w, h, px, if crate::demo::local_texture_mips(&id) { 16 } else { 1 }, alpha);
+            let levels = mips_for(w, h, px, if super::spot_images::built_in_mips(&id) { 16 } else { 1 }, alpha);
             let mips: Vec<MipLevel> = levels
                 .iter()
                 .map(|(width, height, data)| MipLevel {
@@ -2105,11 +2105,11 @@ impl TextureStreamer {
                 return true;
             };
             // (a local file or a media texture is its owner's to send again)
-            let Some((px, w, h)) = crate::demo::local_texture(&id) else {
+            let Some((px, w, h)) = super::spot_images::built_in(&id) else {
                 return true;
             };
             let alpha = super::jobs::classify_alpha(&px);
-            let levels = mips_for(w, h, px, if crate::demo::local_texture_mips(&id) { 16 } else { 1 }, alpha);
+            let levels = mips_for(w, h, px, if super::spot_images::built_in_mips(&id) { 16 } else { 1 }, alpha);
             let mips: Vec<MipLevel> = levels
                 .iter()
                 .map(|(width, height, data)| MipLevel {
@@ -2539,8 +2539,8 @@ impl TextureStreamer {
             self.ui_ready.insert(id, (1, 1, rgba.to_vec()));
             return true;
         }
-        // procedural textures of the offline demo are never streamed
-        if let Some((px, w, h)) = crate::demo::local_texture(&id) {
+        // the textures the viewer makes (the demo's, the spot images) are never streamed
+        if let Some((px, w, h)) = super::spot_images::built_in(&id) {
             self.ui_ready.insert(id, (w, h, px));
             return true;
         }

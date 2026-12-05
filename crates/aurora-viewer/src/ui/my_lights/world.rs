@@ -104,6 +104,49 @@ fn handles_id() -> Id {
     Id::unique("my_light_handles")
 }
 
+/// A placement switch asked for in the window: the light keeps its place,
+/// which only the scene knows.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Switch {
+    ToFollow(Uuid),
+    ToFixed {
+        id: Uuid,
+        region: u64,
+        region_name: String,
+        grid: String,
+        origin: (u32, u32),
+        /// Where a light not placed now goes: the camera's focus.
+        fallback: Vec3,
+    },
+}
+
+/// Carry out `switch` with the lights' places now (`poses`, every light's,
+/// lit or not) and our avatar's joints (`joints`: name, position,
+/// rotation): the light stays where it is, with its colour, intensity,
+/// reach and spot.
+pub fn apply_switch(world: &mut World, switch: Switch, poses: &[MyLightPose], joints: &[(&str, Vec3, Quat)]) {
+    let lights = &mut world.my_lights.lights.lights;
+    let id = match &switch {
+        Switch::ToFollow(id) | Switch::ToFixed { id, .. } => *id,
+    };
+    let Some(n) = lights.iter().position(|l| l.id == id) else {
+        return;
+    };
+    let at = poses.iter().find(|pose| pose.index == n).map(|pose| pose.position);
+    let light = &mut lights[n];
+    match switch {
+        Switch::ToFollow(_) => light.make_follow(at, joints),
+        Switch::ToFixed {
+            region,
+            region_name,
+            grid,
+            origin,
+            fallback,
+            ..
+        } => light.make_fixed(region, &region_name, &grid, origin, at.unwrap_or(fallback)),
+    }
+}
+
 impl MyLightsUi {
     /// The lights in the world: beacons while the window is open, the
     /// set's "Show beacons" is on or a light is edited; the handles of the
