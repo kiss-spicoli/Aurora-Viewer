@@ -107,6 +107,12 @@ fn edge_id(id: Uuid) -> Id {
 /// How far from the screen's sides an edge marker sits (points).
 const EDGE_INSET: f32 = 28.0;
 
+/// The first word of a light's name, which captions its edge marker (the
+/// whole name when it has none, so a one-word name is unchanged).
+fn first_word(name: &str) -> &str {
+    name.split_whitespace().next().unwrap_or(name)
+}
+
 /// The marker of a light off screen or behind the camera: where it sits on
 /// the screen's edge, `inset` points in, and the direction it points
 /// (screen space, y down); none while the light is on screen. Aurora's
@@ -252,7 +258,7 @@ impl MyLightsUi {
             let metres = pose.position.distance(eye);
             let label = aurora_i18n::tr!(
                 "my-lights-edge-label",
-                name = light.name.clone(),
+                name = first_word(&light.name),
                 metres = f64::from(metres.round())
             );
             // the label sits inward of the arrow, never off the screen
@@ -673,6 +679,14 @@ mod tests {
     fn camera() -> Mat4 {
         glam::camera::rh::proj::directx::perspective_infinite_reverse(std::f32::consts::FRAC_PI_2, 1.0, 0.1)
             * glam::camera::rh::view::look_at_mat4(Vec3::ZERO, Vec3::X, Vec3::Z)
+    }
+
+    #[test]
+    fn an_edge_marker_is_captioned_with_the_first_word_of_the_name() {
+        assert_eq!(first_word("Key light left"), "Key");
+        assert_eq!(first_word("  Rim"), "Rim");
+        assert_eq!(first_word("Fill"), "Fill");
+        assert_eq!(first_word(""), "");
     }
 
     #[test]
