@@ -46,6 +46,10 @@ pub const MAX_FIXED_OFFSET: f32 = 10.0;
 /// MIN_BOOST and MAX_BOOST) that only ever multiply each other; Aurora
 /// keeps their product, one value.
 pub const MAX_INTENSITY: f32 = 4.0;
+/// A light's lowest intensity: a negative light takes light away, down to
+/// as much as a prim light of 1 gives (design item "Negative Light
+/// Intensity").
+pub const MIN_INTENSITY: f32 = -1.0;
 /// My Lights the frame keeps at most, within its 64 lights, so a rig never
 /// starves the prim lights of a busy place (design decision D4).
 pub const MAX_IN_FRAME: usize = 8;
@@ -156,8 +160,8 @@ pub struct MyLight {
     pub placement: Placement,
     /// sRGB, 0..1, as the colour picker gives it.
     pub color: [f32; 3],
-    /// 0..`MAX_INTENSITY`: up to 1 a prim light's, beyond it brighter
-    /// than a prim light may be.
+    /// `MIN_INTENSITY`..`MAX_INTENSITY`: below 0 the light darkens, up to 1
+    /// a prim light's, beyond it brighter than a prim light may be.
     pub intensity: f32,
     /// Metres, as a prim light's.
     pub radius: f32,
@@ -632,15 +636,16 @@ pub fn from_stored(mut value: serde_json::Value) -> serde_json::Result<MyLights>
 /// colour picker's sRGB made linear as a prim light's
 /// (LLVOVolume::setLightSRGBColor), times its intensity and the 3.25 of
 /// the PBR punctual intensity that `scene::lights` gives prim lights
-/// (pipeline.cpp, multiPointLightF). Not clamped at a prim light's 1: up
-/// to `MAX_INTENSITY`.
+/// (pipeline.cpp, multiPointLightF). Not clamped at a prim light's 1: from
+/// `MIN_INTENSITY` (a negative light's colour is negative) to
+/// `MAX_INTENSITY`.
 pub fn linear_color(srgb: [f32; 3], intensity: f32) -> Vec3 {
     let linear = srgb.map(|c| {
         let c = c.clamp(0.0, 1.0);
         if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
     });
     let intensity = if intensity.is_finite() {
-        intensity.clamp(0.0, MAX_INTENSITY)
+        intensity.clamp(MIN_INTENSITY, MAX_INTENSITY)
     } else {
         0.0
     };
@@ -946,9 +951,11 @@ mod tests {
         let grey = linear_color([0.5; 3], 1.0);
         assert!((grey.x / 3.25 - 0.214).abs() < 1e-3);
         assert!(close(linear_color([1.0; 3], 2.0), Vec3::splat(6.5)));
-        // the intensity stays within 0 to 4
+        // the intensity stays within -1 to 4; below 0 the colour is negative
         assert!(close(linear_color([1.0; 3], 9.0), Vec3::splat(13.0)));
-        assert!(close(linear_color([1.0; 3], -1.0), Vec3::ZERO));
+        assert!(close(linear_color([1.0; 3], -1.0), Vec3::splat(-3.25)));
+        assert!(close(linear_color([1.0; 3], -0.5), Vec3::splat(-1.625)));
+        assert!(close(linear_color([1.0; 3], -9.0), Vec3::splat(-3.25)));
         assert!(close(linear_color([1.0; 3], f32::NAN), Vec3::ZERO));
     }
 

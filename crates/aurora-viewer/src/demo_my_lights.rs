@@ -7,6 +7,9 @@
 //!   `AURORA_DEMO_PROJECTOR` its lights go dark);
 //! - `off`: the master switch off, the image without them, to compare;
 //! - `key`, `rim`, `floor`: that light alone, seen from the side;
+//! - `negative`: the same three lights and a fourth, "Shade", a point light
+//!   of intensity -1 in front of the avatar's chest, which takes light away
+//!   from the rug and the avatar's front: compare with `1`;
 //! - `plaza`, `plaza-off`: the floor spot alone on the plaza's bare floor
 //!   (no rug), on and with the master switch off, the same view, so the
 //!   pool on a dark floor can be measured.
@@ -111,11 +114,28 @@ pub fn lights(mode: &str, at: Vec3, yaw: f32, region: u64, name: &str, origin: (
         }),
         ..MyLight::default()
     };
+    // a negative light (intensity -1) 1.4 m in front of the chest: it takes
+    // away what the key and the floor spot give there
+    let shade = MyLight {
+        name: "Shade".to_owned(),
+        color: [1.0; 3],
+        intensity: -1.0,
+        radius: 3.0,
+        falloff: 1.0,
+        placement: Placement::Follow {
+            joint: "mChest".to_owned(),
+            distance: 1.4,
+            height: 0.2,
+            azimuth: 0.0,
+        },
+        ..MyLight::default()
+    };
     // `key`, `rim`, `floor`: that light alone, to check where each one is
     let lights = match mode {
         "key" => vec![key],
         "rim" => vec![rim],
         "floor" | "plaza" | "plaza-off" => vec![floor],
+        "negative" => vec![key, rim, floor, shade],
         _ => vec![key, rim, floor],
     };
     MyLights {
@@ -195,5 +215,10 @@ mod tests {
         assert!(!make("off").master);
         assert_eq!(make("rim").lights[0].name, "Rim");
         assert!(single("floor") && !single("1"));
+        // the negative scenario adds a light that takes light away
+        let negative = make("negative");
+        assert_eq!(negative.lights.len(), 4);
+        assert_eq!(negative.lights[3].intensity, crate::world::my_lights::MIN_INTENSITY);
+        assert!(negative.lights.iter().all(MyLight::lit));
     }
 }

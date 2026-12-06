@@ -53,7 +53,7 @@ const BOX_PICK: f32 = 14.0;
 /// KStorm's beacon arm along a spot's beam: 0.4 m, and 1 m more for each
 /// 20 m of radius × intensity.
 fn aim_length(light: &MyLight) -> f32 {
-    0.4 + light.radius * light.intensity / 20.0
+    0.4 + light.radius * light.intensity.abs() / 20.0
 }
 
 /// The edit tool chosen in the window; Ctrl and Ctrl + Shift choose the
