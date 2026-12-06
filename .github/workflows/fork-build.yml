@@ -111,8 +111,11 @@ jobs:
       - name: Package
         shell: pwsh
         run: |
-          & target/release/aurora-viewer.exe --version
-          if ($LASTEXITCODE -ne 0) { throw 'The viewer could not report its version.' }
+          # piped, so that PowerShell waits for the windowed exe and reads its
+          # exit code (as scripts/verify-version.ps1 does)
+          $version = (& target/release/aurora-viewer.exe --version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0) { throw "The viewer could not report its version (code $LASTEXITCODE)." }
+          Write-Host $version
           $dir = "Aurora-Viewer-$env:LABEL-windows-x64"
           ./scripts/package.ps1 -Exe target/release/aurora-viewer.exe -Out $dir
           Compress-Archive -Path $dir -DestinationPath "$dir.zip"
