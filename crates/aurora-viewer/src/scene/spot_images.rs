@@ -7,8 +7,8 @@
 use std::sync::OnceLock;
 use uuid::Uuid;
 
-/// The image of a new spot.
-pub const DEFAULT: Uuid = Uuid::from_u128(0x6b1c_52e4_7a90_4d3f_9e21_30a4_0c1d_3040);
+/// The image of a new spot: Circle 40–50.
+pub const DEFAULT: Uuid = Uuid::from_u128(0x6b1c_52e4_7a90_4d3f_9e21_30a4_0c1d_4050);
 
 /// One image: its id, its name's catalogue key, its PNG.
 pub struct SpotImage {
@@ -17,26 +17,27 @@ pub struct SpotImage {
     png: &'static [u8],
 }
 
+/// In the order the window offers them.
 pub const IMAGES: [SpotImage; 5] = [
     SpotImage {
-        id: DEFAULT,
-        key: "my-lights-image-circle-30-40",
-        png: include_bytes!("../../../../assets/my_lights/circle-30-40.png"),
+        id: Uuid::from_u128(0x6b1c_52e4_7a90_4d3f_9e21_30a4_0c1d_c1c0),
+        key: "my-lights-image-circle",
+        png: include_bytes!("../../../../assets/my_lights/circle.png"),
     },
     SpotImage {
-        id: Uuid::from_u128(0x6b1c_52e4_7a90_4d3f_9e21_30a4_0c1d_4050),
+        id: DEFAULT,
         key: "my-lights-image-circle-40-50",
         png: include_bytes!("../../../../assets/my_lights/circle-40-50.png"),
-    },
-    SpotImage {
-        id: Uuid::from_u128(0x6b1c_52e4_7a90_4d3f_9e21_30a4_0c1d_5060),
-        key: "my-lights-image-circle-50-60",
-        png: include_bytes!("../../../../assets/my_lights/circle-50-60.png"),
     },
     SpotImage {
         id: Uuid::from_u128(0x6b1c_52e4_7a90_4d3f_9e21_30a4_0c1d_5070),
         key: "my-lights-image-circle-50-70",
         png: include_bytes!("../../../../assets/my_lights/circle-50-70.png"),
+    },
+    SpotImage {
+        id: Uuid::from_u128(0x6b1c_52e4_7a90_4d3f_9e21_30a4_0c1d_90b0),
+        key: "my-lights-image-gobo-window",
+        png: include_bytes!("../../../../assets/my_lights/gobo-window.png"),
     },
     SpotImage {
         id: Uuid::from_u128(0x6b1c_52e4_7a90_4d3f_9e21_30a4_0c1d_7e57),
@@ -88,18 +89,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_spot_image_decodes_square_and_opaque() {
+    fn every_spot_image_decodes_and_is_opaque() {
         for image in &IMAGES {
             let (rgba, w, h) = pixels(&image.id).expect("the image decodes");
-            assert_eq!(w, h, "{}", image.key);
             assert!(rgba.chunks(4).all(|p| p[3] == 255), "{}", image.key);
             let at = |x: u32, y: u32| &rgba[((y * w + x) * 4) as usize..][..3];
-            assert_eq!(at(w / 2, h / 2), [255; 3], "{}", image.key);
             if image.key.contains("circle") {
                 // a soft circle: white in the middle, black in the corners
-                assert_eq!((w, at(0, 0)), (512, &[0u8; 3][..]), "{}", image.key);
+                assert_eq!((w, h), (512, 512), "{}", image.key);
+                assert_eq!((at(w / 2, h / 2), at(0, 0)), (&[255u8; 3][..], &[0u8; 3][..]), "{}", image.key);
+            } else if image.key.contains("gobo") {
+                // the window: 512 × 1024, black bars round white panes
+                assert_eq!((w, h), (512, 1024), "{}", image.key);
+                assert_eq!((at(w / 4, h / 8), at(0, 0), at(w / 2, h / 2)), (&[255u8; 3][..], &[0u8; 3][..], &[0u8; 3][..]));
             } else {
                 // the test pattern: a colour per quarter, so a roll shows
+                assert_eq!(w, h, "{}", image.key);
+                assert_eq!(at(w / 2, h / 2), [255; 3], "{}", image.key);
                 assert_eq!((at(0, 0), at(w - 1, h - 1)), (&[230, 40, 40][..], &[230, 210, 40][..]));
             }
         }

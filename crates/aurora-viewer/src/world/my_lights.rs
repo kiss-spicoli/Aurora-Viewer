@@ -115,7 +115,7 @@ pub struct Spot {
     pub focus: f32,
     pub ambiance: f32,
     /// Projected texture; none is plain white (IMG_WHITE). A new spot
-    /// takes the first built-in image (`scene::spot_images::DEFAULT`).
+    /// takes Circle 40–50 (`scene::spot_images::DEFAULT`).
     pub texture: Option<Uuid>,
     /// A fixed spot may aim along a fixed world direction instead of at
     /// the joint (KStorm's fixed aim): compass `aim_heading` (0 = north, 90
