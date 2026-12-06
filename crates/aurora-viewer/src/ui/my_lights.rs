@@ -595,8 +595,6 @@ impl MyLightsUi {
         slider(ui, p, aurora_i18n::tr!("my-lights-radius"), &mut light.radius, 0.1..=20.0);
         slider(ui, p, aurora_i18n::tr!("my-lights-softness"), &mut light.falloff, 0.0..=2.0)
             .on_hover_text(aurora_i18n::tr!("my-lights-softness-help"));
-        widgets::switch_labeled(ui, p, &mut light.cast_shadows, aurora_i18n::tr!("my-lights-cast-shadows"))
-            .on_hover_text(aurora_i18n::tr!("my-lights-cast-shadows-help"));
 
         // the sections' titles say their state, open or closed
         let placement_title = match light.placement {
@@ -825,9 +823,15 @@ fn spot(
     let mut pick = false;
     let slider = super::environment::slider;
     let mut is_spot = light.spot.is_some();
-    if widgets::switch_labeled(ui, p, &mut is_spot, aurora_i18n::tr!("my-lights-spotlight")).changed() {
-        light.set_spot(is_spot);
-    }
+    ui.horizontal(|ui| {
+        if widgets::switch_labeled(ui, p, &mut is_spot, aurora_i18n::tr!("my-lights-spotlight")).changed() {
+            light.set_spot(is_spot);
+        }
+        ui.add_space(16.0);
+        // an omni light casts traced shadows too: the switch stays on for it
+        widgets::switch_labeled(ui, p, &mut light.cast_shadows, aurora_i18n::tr!("my-lights-cast-shadows"))
+            .on_hover_text(aurora_i18n::tr!("my-lights-cast-shadows-help"));
+    });
     let mut shown = light.spot.clone().unwrap_or_default();
     ui.add_enabled_ui(is_spot, |ui| {
         // "Fixed aim" (ks_light_aim_joint): KStorm offers it to a fixed
