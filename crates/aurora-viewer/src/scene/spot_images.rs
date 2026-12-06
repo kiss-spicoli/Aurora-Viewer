@@ -101,7 +101,10 @@ mod tests {
             } else if image.key.contains("gobo") {
                 // the window: 512 × 1024, black bars round white panes
                 assert_eq!((w, h), (512, 1024), "{}", image.key);
-                assert_eq!((at(w / 4, h / 8), at(0, 0), at(w / 2, h / 2)), (&[255u8; 3][..], &[0u8; 3][..], &[0u8; 3][..]));
+                assert_eq!(
+                    (at(w / 4, h / 8), at(0, 0), at(w / 2, h / 2)),
+                    (&[255u8; 3][..], &[0u8; 3][..], &[0u8; 3][..])
+                );
             } else {
                 // the test pattern: a colour per quarter, so a roll shows
                 assert_eq!(w, h, "{}", image.key);
