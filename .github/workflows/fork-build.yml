@@ -1,0 +1,269 @@
+name: Fork build
+
+# Test builds of this fork for outside testers. Started by hand from the
+# Actions tab and never by a push, a tag or a pull request. It lives on the
+# fork's main only, because GitHub starts a workflow_dispatch workflow only
+# from the default branch's copy. It is never proposed upstream.
+#
+# - `ref` is the branch to build (by default the testers' integration
+#   branch). The workflow file and the release page always come from main,
+#   so the branch needs neither.
+# - Without `release_tag` the packages stay as the run's artifacts, which
+#   only a signed-in GitHub user can download: that is the dry run.
+# - With `release_tag` (fork-…), a draft pre-release is made on the built
+#   commit. Nothing is public until it is published by hand.
+#
+# No secrets: unsigned Windows zip, ad hoc signed macOS app, no update
+# signature. The build sets no AURORA_VERSION_TAG, so the version keeps its
+# Git distance (0.9.15-beta.…+20.gabcdef123). A version like that turns the
+# updater off entirely (updater::checks_enabled), so a tester's copy is never
+# replaced by an upstream release. Upstream's v* tags are fetched read-only
+# so that the version names the upstream release it starts from.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch, tag or commit to build
+        type: string
+        default: testers
+      windows:
+        description: Build Windows
+        type: boolean
+        default: true
+      linux:
+        description: Build Linux
+        type: boolean
+        default: true
+      macos:
+        description: Build macOS (Apple Silicon)
+        type: boolean
+        default: true
+      release_tag:
+        description: Make a draft pre-release with this tag, e.g. fork-my-lights-1 (blank for a dry run)
+        type: string
+        default: ''
+
+concurrency:
+  group: fork-build-${{ inputs.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  UPSTREAM: https://github.com/Aurora-Viewer/Aurora-Viewer.git
+
+jobs:
+  # Resolves the ref once, so that every platform builds the same commit and
+  # the release tag lands on it, and checks the tag before hours of building.
+  source:
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.resolve.outputs.sha }}
+      label: ${{ steps.resolve.outputs.label }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - name: Resolve
+        id: resolve
+        env:
+          TAG: ${{ inputs.release_tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha="$(git rev-parse HEAD)"
+          if [ -n "$TAG" ]; then
+            if ! [[ "$TAG" =~ ^fork-[0-9A-Za-z._-]+$ ]]; then
+              echo "::error::The release tag must start with fork- (letters, digits, . _ -)"; exit 1
+            fi
+            if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" > /dev/null 2>&1; then
+              echo "::error::The tag $TAG already exists"; exit 1
+            fi
+            label="$TAG"
+          else
+            label="${sha:0:9}"
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "label=$label" >> "$GITHUB_OUTPUT"
+          echo "Building $sha ($label)"
+
+  windows:
+    needs: source
+    if: ${{ inputs.windows }}
+    runs-on: windows-latest
+    timeout-minutes: 240
+    env:
+      LABEL: ${{ needs.source.outputs.label }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Upstream version tags
+        run: git fetch --no-tags $env:UPSTREAM '+refs/tags/v*:refs/tags/v*'
+      - name: Rust stable
+        run: rustup toolchain install --profile minimal --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Build
+        run: cargo build --release --locked -p aurora-viewer --features xr-static-loader
+      - name: Package
+        shell: pwsh
+        run: |
+          & target/release/aurora-viewer.exe --version
+          if ($LASTEXITCODE -ne 0) { throw 'The viewer could not report its version.' }
+          $dir = "Aurora-Viewer-$env:LABEL-windows-x64"
+          ./scripts/package.ps1 -Exe target/release/aurora-viewer.exe -Out $dir
+          Compress-Archive -Path $dir -DestinationPath "$dir.zip"
+          $hash = (Get-FileHash -LiteralPath "$dir.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $dir.zip" | Set-Content -LiteralPath "$dir.zip.sha256" -Encoding utf8NoBOM
+          "ZIP=$dir.zip" >> $env:GITHUB_ENV
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fork-windows
+          path: |
+            ${{ env.ZIP }}
+            ${{ env.ZIP }}.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  # Ubuntu 24.04 (glibc 2.39), as upstream's release: current distributions
+  # run it.
+  linux:
+    needs: source
+    if: ${{ inputs.linux }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      LABEL: ${{ needs.source.outputs.label }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Upstream version tags
+        run: git fetch --no-tags "$UPSTREAM" '+refs/tags/v*:refs/tags/v*'
+      - name: System libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libudev-dev libxkbcommon-dev libwayland-dev
+      - name: Rust stable
+        run: rustup toolchain install --profile minimal --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Build
+        env:
+          CARGO_PROFILE_RELEASE_STRIP: debuginfo
+        run: cargo build --release --locked -p aurora-viewer
+      # tar keeps the executable bit
+      - name: Package
+        shell: pwsh
+        run: |
+          & target/release/aurora-viewer --version
+          if ($LASTEXITCODE -ne 0) { throw 'The viewer could not report its version.' }
+          $dir = "Aurora-Viewer-$env:LABEL-linux-x64"
+          ./scripts/package.ps1 -Exe target/release/aurora-viewer -Out $dir
+          & tar -czf "$dir.tar.gz" $dir
+          if ($LASTEXITCODE -ne 0) { throw 'tar failed' }
+          $hash = (Get-FileHash -LiteralPath "$dir.tar.gz" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $dir.tar.gz" | Set-Content -LiteralPath "$dir.tar.gz.sha256" -Encoding utf8NoBOM
+          "ARCHIVE=$dir.tar.gz" >> $env:GITHUB_ENV
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fork-linux
+          path: |
+            ${{ env.ARCHIVE }}
+            ${{ env.ARCHIVE }}.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  # Ad hoc signed, not notarized: macOS opens it only after "Open Anyway" in
+  # System Settings › Privacy & Security.
+  macos:
+    needs: source
+    if: ${{ inputs.macos }}
+    runs-on: macos-15
+    timeout-minutes: 240
+    env:
+      LABEL: ${{ needs.source.outputs.label }}
+      APP: Aurora Viewer.app
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Upstream version tags
+        run: git fetch --no-tags "$UPSTREAM" '+refs/tags/v*:refs/tags/v*'
+      - name: Rust stable
+        run: rustup toolchain install --profile minimal --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Build
+        env:
+          CARGO_PROFILE_RELEASE_STRIP: debuginfo
+        run: cargo build --release --locked -p aurora-viewer
+      - name: Application
+        shell: pwsh
+        run: ./scripts/package-macos.ps1 -Exe target/release/aurora-viewer -Out $env:APP
+      - name: Sign (ad hoc)
+        run: codesign --force --sign - "$APP"
+      - name: Check the application
+        run: |
+          codesign --verify --strict --verbose=2 "$APP"
+          "$APP/Contents/MacOS/aurora-viewer" --version
+      - name: Disk image
+        run: |
+          dmg="Aurora-Viewer-$LABEL-macos-arm64.dmg"
+          stage="$RUNNER_TEMP/dmg"
+          mkdir -p "$stage"
+          ditto "$APP" "$stage/$APP"
+          ln -s /Applications "$stage/Applications"
+          hdiutil create -volname "Aurora Viewer" -srcfolder "$stage" -fs HFS+ -format UDZO -ov "$dmg"
+          shasum -a 256 "$dmg" > "$dmg.sha256"
+          echo "ARCHIVE=$dmg" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fork-macos
+          path: |
+            ${{ env.ARCHIVE }}
+            ${{ env.ARCHIVE }}.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  # The only job whose token can write. A draft pre-release with what was
+  # built; it waits for every platform that was ticked, and a failed one
+  # stops it.
+  release:
+    needs: [source, windows, linux, macos]
+    if: ${{ !cancelled() && inputs.release_tag != '' && !contains(needs.*.result, 'failure') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: fork-*
+          merge-multiple: true
+          path: dist
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag }}
+          SHA: ${{ needs.source.outputs.sha }}
+          REF: ${{ inputs.ref }}
+        run: |
+          sed -e "s/@TAG@/$TAG/g" -e "s/@COMMIT@/${SHA:0:9}/g" -e "s#@REF@#$REF#g" \
+            .github/fork-release-page.md > "$RUNNER_TEMP/page.md"
+          shopt -s nullglob
+          files=(dist/*)
+          test ${#files[@]} -gt 0
+          gh release create "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --target "$SHA" \
+            --title "$TAG" --draft --prerelease --notes-file "$RUNNER_TEMP/page.md"
