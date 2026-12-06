@@ -289,11 +289,16 @@ fn hit_direct(lit: HitLight, s: Surface, hit: vec3<f32>, offset: f32, reach: f32
     }
     let start = hit + s.normal * offset;
     let count = min(lamps.count, HIT_LIGHTS);
+    // the lamps' light, and the sum of their luminances' magnitudes, which
+    // draws the lamp to trace and weighs it: a negative light (a My Light
+    // below 0) counts by its magnitude and keeps its sign in what it brings
     var all = vec3<f32>(0.0);
+    var total = 0.0;
     for (var i = 0u; i < count; i++) {
-        all += lamp_light(i, hit, s.normal, pbr);
+        let c = lamp_light(i, hit, s.normal, pbr);
+        all += c;
+        total += abs(dot(c, LUMA));
     }
-    let total = dot(all, LUMA);
     if (!lamps.shadowed || total <= 0.0) {
         d.lamps += all;
     } else if (lamps.chance >= 0.0) {
@@ -301,7 +306,7 @@ fn hit_direct(lit: HitLight, s: Surface, hit: vec3<f32>, offset: f32, reach: f32
         var reached = 0.0;
         for (var i = 0u; i < count; i++) {
             let c = lamp_light(i, hit, s.normal, pbr);
-            let l = dot(c, LUMA);
+            let l = abs(dot(c, LUMA));
             reached += l;
             if (l > 0.0 && goal < reached) {
                 to[rays] = lamp_ray(i, start);
@@ -317,7 +322,7 @@ fn hit_direct(lit: HitLight, s: Surface, hit: vec3<f32>, offset: f32, reach: f32
         let first = rays;
         for (var i = 0u; i < count; i++) {
             let c = lamp_light(i, hit, s.normal, pbr);
-            let counts = smoothstep(0.02, 0.1, dot(c, LUMA) / total);
+            let counts = smoothstep(0.02, 0.1, abs(dot(c, LUMA)) / total);
             if (counts > 0.0 && rays < first + LAMP_RAYS) {
                 d.lamps += c * (1.0 - counts);
                 to[rays] = lamp_ray(i, start);
@@ -397,7 +402,8 @@ fn hit_diffuse(lit: HitLight, base: vec3<f32>, metallic: f32, pbr: bool, n: vec3
         let final_sun = clamp(sun_light * (vec3<f32>(1.0) - fresnel) * color * lifted, vec3<f32>(0.0), vec3<f32>(10.0));
         let col = srgb_to_linear(ll_linear_to_srgb(irr * color) + ll_linear_to_srgb(final_sun) * 1.1) + color * around;
         // (`lamp_light` is over pi: pbrCalcPointLightOrSpotLight's diffuse)
-        return col * final_scale + color * d.lamps * local_scale;
+        // (never below none: a negative light may take more than a hit has)
+        return max(col * final_scale + color * d.lamps * local_scale, vec3<f32>(0.0));
     }
     var light: vec3<f32>;
     if (classic) {
@@ -410,7 +416,7 @@ fn hit_diffuse(lit: HitLight, base: vec3<f32>, metallic: f32, pbr: bool, n: vec3
         }
         light = sky * open + srgb_to_linear(lit.sunlit.rgb) * (d.nl * lifted);
     }
-    return base * ((light + around) * final_scale + d.lamps * local_scale);
+    return max(base * ((light + around) * final_scale + d.lamps * local_scale), vec3<f32>(0.0));
 }
 
 // A lit colour `col` at `rel` from the eye, behind the haze between them,
