@@ -18201,6 +18201,10 @@ impl App {
     /// template chooser in the browser, in place of the built-in form
     /// (disabled, see main.rs).
     fn open_issue_chooser(&self) {
+        if crate::links::FORK_TEST_BUILD {
+            log::info!("bug report: disabled in this fork test build");
+            return;
+        }
         log::info!("bug report: opening the GitHub issue chooser");
         self.egui_ctx.open_url(egui::OpenUrl::new_tab(crate::links::NEW_ISSUE));
     }
@@ -20993,11 +20997,12 @@ impl App {
                 }
                 let status = ui::bars::StatusInfo {
                     location_hidden: self.world.rlva.has("showloc"),
-                    show_bug_report: if self.demo {
-                        ui::bars::demo::get().bug.unwrap_or(self.settings.show_bug_report)
-                    } else {
-                        self.settings.show_bug_report
-                    },
+                    show_bug_report: !crate::links::FORK_TEST_BUILD
+                        && if self.demo {
+                            ui::bars::demo::get().bug.unwrap_or(self.settings.show_bug_report)
+                        } else {
+                            self.settings.show_bug_report
+                        },
                     show_huds: self.settings.show_huds,
                     hud_zoom: self.world.hud_zoom,
                     ban_lines: self.settings.maps.ban_lines,
