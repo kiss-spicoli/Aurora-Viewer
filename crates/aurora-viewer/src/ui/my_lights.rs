@@ -22,13 +22,13 @@ use super::widgets::{self, ActionKind, Floater};
 use crate::scene::spot_images::IMAGES;
 use crate::theme::Palette;
 use crate::world::World;
-use crate::world::my_lights::{self, MAX_FIXED_OFFSET, MAX_INTENSITY, MyLight, Placement};
+use crate::world::my_lights::{self, MAX_FIXED_OFFSET, MAX_INTENSITY, MIN_INTENSITY, MyLight, Placement};
 use egui::{RichText, Vec2};
 use glam::Vec3;
 use uuid::Uuid;
 
 mod world;
-pub use world::{LightTool, apply_switch};
+pub use world::{LightTool, View, apply_switch};
 
 pub const WINDOW: &str = "my_lights";
 
@@ -193,15 +193,30 @@ pub fn after_delete(len_before: usize, index: usize) -> Option<usize> {
     }
 }
 
-/// The intensity slider's travel (0..1) for an intensity and back:
+/// The share of the intensity slider's travel the negative intensities
+/// (`MIN_INTENSITY`..0) take, evenly: the fifth at its left.
+const NEGATIVE_TRAVEL: f32 = 0.2;
+
+/// The intensity slider's travel (0..1) for an intensity and back: the
+/// negative intensities take the first fifth, evenly; from 0 on it is
 /// quadratic, so a prim light's range (0..1) takes the first half of the
-/// travel and the brighter one (1..`MAX_INTENSITY`) the second.
+/// rest and the brighter one (1..`MAX_INTENSITY`) the second.
 pub fn intensity_travel(intensity: f32) -> f32 {
-    (intensity.clamp(0.0, MAX_INTENSITY) / MAX_INTENSITY).sqrt()
+    let intensity = intensity.clamp(MIN_INTENSITY, MAX_INTENSITY);
+    if intensity < 0.0 {
+        NEGATIVE_TRAVEL * (1.0 + intensity / -MIN_INTENSITY)
+    } else {
+        NEGATIVE_TRAVEL + (1.0 - NEGATIVE_TRAVEL) * (intensity / MAX_INTENSITY).sqrt()
+    }
 }
 
 pub fn intensity_at(travel: f32) -> f32 {
-    MAX_INTENSITY * travel.clamp(0.0, 1.0).powi(2)
+    let travel = travel.clamp(0.0, 1.0);
+    if travel < NEGATIVE_TRAVEL {
+        -MIN_INTENSITY * (travel / NEGATIVE_TRAVEL - 1.0)
+    } else {
+        MAX_INTENSITY * ((travel - NEGATIVE_TRAVEL) / (1.0 - NEGATIVE_TRAVEL)).powi(2)
+    }
 }
 
 /// The Intensity row: the environment sliders' look, moved along
@@ -1101,12 +1116,15 @@ mod tests {
     }
 
     #[test]
-    fn the_intensity_slider_gives_a_prim_lights_range_its_first_half() {
-        assert_eq!(intensity_travel(0.0), 0.0);
-        assert!((intensity_travel(1.0) - 0.5).abs() < 1e-6);
+    fn the_intensity_slider_gives_negative_light_a_fifth_and_a_prim_lights_range_half_the_rest() {
+        assert_eq!(intensity_travel(MIN_INTENSITY), 0.0);
+        assert_eq!(intensity_travel(-99.0), 0.0);
+        assert!((intensity_travel(0.0) - 0.2).abs() < 1e-6);
+        assert!((intensity_travel(1.0) - 0.6).abs() < 1e-6);
         assert_eq!(intensity_travel(MAX_INTENSITY), 1.0);
         assert_eq!(intensity_travel(99.0), 1.0);
-        for i in [0.0, 0.25, 0.6, 1.0, 2.5, 4.0] {
+        assert_eq!((intensity_at(0.0), intensity_at(1.0)), (MIN_INTENSITY, MAX_INTENSITY));
+        for i in [-1.0, -0.75, -0.3, 0.0, 0.25, 0.6, 1.0, 2.5, 4.0] {
             assert!((intensity_at(intensity_travel(i)) - i).abs() < 1e-5, "{i}");
         }
     }

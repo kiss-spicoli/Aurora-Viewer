@@ -7,6 +7,14 @@
 //!   `AURORA_DEMO_PROJECTOR` its lights go dark);
 //! - `off`: the master switch off, the image without them, to compare;
 //! - `key`, `rim`, `floor`: that light alone, seen from the side;
+//! - `negative`: the same three lights and a fourth, "Shade", a point light
+//!   of intensity -1 in front of the avatar's chest, which takes light away
+//!   from the rug and the avatar's front: compare with `1`;
+//! - `negfloor`: the floor spot alone at intensity -1, seen from the side
+//!   like `floor`, to compare what a negative spot does in fog and on gloss;
+//! - `fogspot`, `negfogspot`, `fogoff`: a level spot (+1, -1, or the switch
+//!   off) whose long cone crosses the side view, for the Aurora Weather fog
+//!   (`AURORA_FOG=1 AURORA_FOG_TIER=lights`);
 //! - `plaza`, `plaza-off`: the floor spot alone on the plaza's bare floor
 //!   (no rug), on and with the master switch off, the same view, so the
 //!   pool on a dark floor can be measured.
@@ -27,13 +35,22 @@ pub fn mode() -> Option<String> {
 
 /// AURORA_DEMO_MY_LIGHTS_WINDOW=1: the My Lights window opens with the
 /// scenario's first light selected; `edit`: and its handles shown, as
-/// Edit in world does.
+/// Edit in world does; `edit-minimized`: then the window is minimized
+/// (`MINIMIZE_FRAME`), which hides the handles.
 pub fn window() -> Option<bool> {
     match std::env::var("AURORA_DEMO_MY_LIGHTS_WINDOW").ok()?.as_str() {
         "1" => Some(false),
-        "edit" => Some(true),
+        "edit" | "edit-minimized" => Some(true),
         _ => None,
     }
+}
+
+/// The frame `edit-minimized` minimizes the window on.
+pub const MINIMIZE_FRAME: u64 = FRAME + 60;
+
+/// AURORA_DEMO_MY_LIGHTS_WINDOW=edit-minimized.
+pub fn minimized() -> bool {
+    std::env::var("AURORA_DEMO_MY_LIGHTS_WINDOW").is_ok_and(|m| m == "edit-minimized")
 }
 
 /// A low sun behind the camera's left, so the scene is dim enough for the
@@ -111,15 +128,71 @@ pub fn lights(mode: &str, at: Vec3, yaw: f32, region: u64, name: &str, origin: (
         }),
         ..MyLight::default()
     };
+    // a negative light (intensity -1) 1.4 m in front of the chest: it takes
+    // away what the key and the floor spot give there
+    let shade = MyLight {
+        name: "Shade".to_owned(),
+        color: [1.0; 3],
+        intensity: -1.0,
+        radius: 3.0,
+        falloff: 1.0,
+        placement: Placement::Follow {
+            joint: "mChest".to_owned(),
+            distance: 1.4,
+            height: 0.2,
+            azimuth: 0.0,
+        },
+        ..MyLight::default()
+    };
+    // a long horizontal beam for the fog: a spot 7 m in front of the avatar,
+    // 1.5 m up, aimed level back past it, so that its cone crosses the side
+    // view (`fogspot`, `negfogspot`, and `fogoff` with the switch off)
+    let beam = |intensity: f32| {
+        let at_beam = at + front * 7.0;
+        let from = Vec3::new(at_beam.x, at_beam.y, floor_at(at_beam.x, at_beam.y) + 1.5);
+        let back = -front;
+        MyLight {
+            name: "Beam".to_owned(),
+            radius: 14.0,
+            intensity,
+            placement: Placement::Fixed {
+                region,
+                region_name: name.to_owned(),
+                grid: grid.to_owned(),
+                base: [
+                    f64::from(origin.0) + f64::from(from.x),
+                    f64::from(origin.1) + f64::from(from.y),
+                    f64::from(from.z),
+                ],
+                offset: [0.0; 3],
+            },
+            spot: Some(Spot {
+                aim_fixed: true,
+                aim_heading: back.x.atan2(back.y).to_degrees().rem_euclid(360.0),
+                aim_elevation: 0.0,
+                ..Spot::default()
+            }),
+            ..MyLight::default()
+        }
+    };
     // `key`, `rim`, `floor`: that light alone, to check where each one is
     let lights = match mode {
         "key" => vec![key],
         "rim" => vec![rim],
         "floor" | "plaza" | "plaza-off" => vec![floor],
+        "negative" => vec![key, rim, floor, shade],
+        "fogspot" | "fogoff" => vec![beam(1.0)],
+        "negfogspot" => vec![beam(crate::world::my_lights::MIN_INTENSITY)],
+        // the floor spot alone at intensity -1, to compare with `floor`
+        "negfloor" => {
+            let mut dark = floor;
+            dark.intensity = crate::world::my_lights::MIN_INTENSITY;
+            vec![dark]
+        }
         _ => vec![key, rim, floor],
     };
     MyLights {
-        master: mode != "off" && mode != "plaza-off",
+        master: mode != "off" && mode != "plaza-off" && mode != "fogoff",
         only_mine: mode == "only",
         beacons: false,
         lights,
@@ -154,7 +227,10 @@ pub fn rug(mode: &str, at: Vec3, yaw: f32) -> Option<NetEvent> {
 
 /// A mode that shows one light alone.
 pub fn single(mode: &str) -> bool {
-    matches!(mode, "key" | "rim" | "floor" | "plaza" | "plaza-off")
+    matches!(
+        mode,
+        "key" | "rim" | "floor" | "negfloor" | "fogspot" | "negfogspot" | "fogoff" | "plaza" | "plaza-off"
+    )
 }
 
 /// The camera: 4 m in front of the avatar, a little above its head, so the
@@ -195,5 +271,10 @@ mod tests {
         assert!(!make("off").master);
         assert_eq!(make("rim").lights[0].name, "Rim");
         assert!(single("floor") && !single("1"));
+        // the negative scenario adds a light that takes light away
+        let negative = make("negative");
+        assert_eq!(negative.lights.len(), 4);
+        assert_eq!(negative.lights[3].intensity, crate::world::my_lights::MIN_INTENSITY);
+        assert!(negative.lights.iter().all(MyLight::lit));
     }
 }
