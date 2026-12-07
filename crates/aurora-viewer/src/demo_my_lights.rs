@@ -10,6 +10,11 @@
 //! - `negative`: the same three lights and a fourth, "Shade", a point light
 //!   of intensity -1 in front of the avatar's chest, which takes light away
 //!   from the rug and the avatar's front: compare with `1`;
+//! - `negfloor`: the floor spot alone at intensity -1, seen from the side
+//!   like `floor`, to compare what a negative spot does in fog and on gloss;
+//! - `fogspot`, `negfogspot`, `fogoff`: a level spot (+1, -1, or the switch
+//!   off) whose long cone crosses the side view, for the Aurora Weather fog
+//!   (`AURORA_FOG=1 AURORA_FOG_TIER=lights`);
 //! - `plaza`, `plaza-off`: the floor spot alone on the plaza's bare floor
 //!   (no rug), on and with the master switch off, the same view, so the
 //!   pool on a dark floor can be measured.
@@ -130,16 +135,55 @@ pub fn lights(mode: &str, at: Vec3, yaw: f32, region: u64, name: &str, origin: (
         },
         ..MyLight::default()
     };
+    // a long horizontal beam for the fog: a spot 7 m in front of the avatar,
+    // 1.5 m up, aimed level back past it, so that its cone crosses the side
+    // view (`fogspot`, `negfogspot`, and `fogoff` with the switch off)
+    let beam = |intensity: f32| {
+        let at_beam = at + front * 7.0;
+        let from = Vec3::new(at_beam.x, at_beam.y, floor_at(at_beam.x, at_beam.y) + 1.5);
+        let back = -front;
+        MyLight {
+            name: "Beam".to_owned(),
+            radius: 14.0,
+            intensity,
+            placement: Placement::Fixed {
+                region,
+                region_name: name.to_owned(),
+                grid: grid.to_owned(),
+                base: [
+                    f64::from(origin.0) + f64::from(from.x),
+                    f64::from(origin.1) + f64::from(from.y),
+                    f64::from(from.z),
+                ],
+                offset: [0.0; 3],
+            },
+            spot: Some(Spot {
+                aim_fixed: true,
+                aim_heading: back.x.atan2(back.y).to_degrees().rem_euclid(360.0),
+                aim_elevation: 0.0,
+                ..Spot::default()
+            }),
+            ..MyLight::default()
+        }
+    };
     // `key`, `rim`, `floor`: that light alone, to check where each one is
     let lights = match mode {
         "key" => vec![key],
         "rim" => vec![rim],
         "floor" | "plaza" | "plaza-off" => vec![floor],
         "negative" => vec![key, rim, floor, shade],
+        "fogspot" | "fogoff" => vec![beam(1.0)],
+        "negfogspot" => vec![beam(crate::world::my_lights::MIN_INTENSITY)],
+        // the floor spot alone at intensity -1, to compare with `floor`
+        "negfloor" => {
+            let mut dark = floor;
+            dark.intensity = crate::world::my_lights::MIN_INTENSITY;
+            vec![dark]
+        }
         _ => vec![key, rim, floor],
     };
     MyLights {
-        master: mode != "off" && mode != "plaza-off",
+        master: mode != "off" && mode != "plaza-off" && mode != "fogoff",
         only_mine: mode == "only",
         beacons: false,
         lights,
@@ -174,7 +218,10 @@ pub fn rug(mode: &str, at: Vec3, yaw: f32) -> Option<NetEvent> {
 
 /// A mode that shows one light alone.
 pub fn single(mode: &str) -> bool {
-    matches!(mode, "key" | "rim" | "floor" | "plaza" | "plaza-off")
+    matches!(
+        mode,
+        "key" | "rim" | "floor" | "negfloor" | "fogspot" | "negfogspot" | "fogoff" | "plaza" | "plaza-off"
+    )
 }
 
 /// The camera: 4 m in front of the avatar, a little above its head, so the
