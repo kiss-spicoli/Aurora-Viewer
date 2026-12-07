@@ -35,13 +35,22 @@ pub fn mode() -> Option<String> {
 
 /// AURORA_DEMO_MY_LIGHTS_WINDOW=1: the My Lights window opens with the
 /// scenario's first light selected; `edit`: and its handles shown, as
-/// Edit in world does.
+/// Edit in world does; `edit-minimized`: then the window is minimized
+/// (`MINIMIZE_FRAME`), which hides the handles.
 pub fn window() -> Option<bool> {
     match std::env::var("AURORA_DEMO_MY_LIGHTS_WINDOW").ok()?.as_str() {
         "1" => Some(false),
-        "edit" => Some(true),
+        "edit" | "edit-minimized" => Some(true),
         _ => None,
     }
+}
+
+/// The frame `edit-minimized` minimizes the window on.
+pub const MINIMIZE_FRAME: u64 = FRAME + 60;
+
+/// AURORA_DEMO_MY_LIGHTS_WINDOW=edit-minimized.
+pub fn minimized() -> bool {
+    std::env::var("AURORA_DEMO_MY_LIGHTS_WINDOW").is_ok_and(|m| m == "edit-minimized")
 }
 
 /// A low sun behind the camera's left, so the scene is dim enough for the

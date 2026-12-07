@@ -182,10 +182,38 @@ pub fn apply_switch(world: &mut World, switch: Switch, poses: &[MyLightPose], jo
     }
 }
 
+/// How the interface stands for the lights in the world this frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct View {
+    /// Alt+Shift+U, or the UI rendering feature off (Ctrl+Alt+F1).
+    pub interface_hidden: bool,
+    /// The My Lights window reduced to its title bar.
+    pub minimized: bool,
+}
+
+impl View {
+    /// Whether the beacons (with the edge markers) and the edited light's
+    /// handles are drawn, for the window `open`, the set's Show beacons and
+    /// a light `editing`.
+    pub fn shows(self, open: bool, show_beacons: bool, editing: bool) -> (bool, bool) {
+        if self.interface_hidden {
+            return (false, false);
+        }
+        let window = open && !self.minimized;
+        let handles = editing && !self.minimized;
+        (window || show_beacons || handles, handles)
+    }
+}
+
 impl MyLightsUi {
     /// The lights in the world: beacons while the window is open, the
     /// set's "Show beacons" is on or a light is edited; the handles of the
     /// edited light. `poses` are the lit lights' (`Scene::my_light_poses`).
+    /// Nothing while the interface is hidden (Alt+Shift+U, or the UI
+    /// rendering feature off), as Firestorm draws no beacon then
+    /// (LLViewerWindow::setUIVisibility); the window minimized counts as
+    /// closed and hides the handles. Either way the edited light stays
+    /// edited, its handles back with the interface or the window.
     #[allow(clippy::too_many_arguments)]
     pub fn world(
         &mut self,
@@ -196,13 +224,18 @@ impl MyLightsUi {
         world: &mut World,
         poses: &[MyLightPose],
         open: &mut bool,
+        view: View,
     ) {
         let set = &world.my_lights.lights;
         if self.editing.is_some_and(|id| !set.lights.iter().any(|l| l.id == id)) {
             self.stop_editing();
         }
-        if !set.master || !(*open || set.beacons || self.editing.is_some()) {
+        if !set.master {
             self.stop_editing();
+            return;
+        }
+        let (beacons, handles) = view.shows(*open, set.beacons, self.editing.is_some());
+        if !beacons {
             return;
         }
         let painter = crate::ui::hud::world_painter(ctx);
@@ -368,7 +401,9 @@ impl MyLightsUi {
             }
             None => {}
         }
-        self.handles(ctx, p, proj, world, poses);
+        if handles {
+            self.handles(ctx, p, proj, world, poses);
+        }
     }
 
     /// Edits a light with the handles, and selects it in the window.
@@ -679,6 +714,30 @@ mod tests {
     fn camera() -> Mat4 {
         glam::camera::rh::proj::directx::perspective_infinite_reverse(std::f32::consts::FRAC_PI_2, 1.0, 0.1)
             * glam::camera::rh::view::look_at_mat4(Vec3::ZERO, Vec3::X, Vec3::Z)
+    }
+
+    #[test]
+    fn the_hidden_interface_and_the_minimized_window_hide_the_lights_in_the_world() {
+        let shown = View::default();
+        let hidden = View {
+            interface_hidden: true,
+            minimized: false,
+        };
+        let minimized = View {
+            interface_hidden: false,
+            minimized: true,
+        };
+        // (open, show beacons, editing) -> (beacons, handles)
+        assert_eq!(shown.shows(true, false, true), (true, true));
+        assert_eq!(shown.shows(false, false, false), (false, false));
+        assert_eq!(shown.shows(false, true, false), (true, false));
+        // edited from a beacon with the window closed: the handles show
+        assert_eq!(shown.shows(false, false, true), (true, true));
+        // hidden: nothing, Show beacons and an edit included
+        assert_eq!(hidden.shows(true, true, true), (false, false));
+        // minimized: as closed, without the handles
+        assert_eq!(minimized.shows(true, false, true), (false, false));
+        assert_eq!(minimized.shows(true, true, true), (true, false));
     }
 
     #[test]

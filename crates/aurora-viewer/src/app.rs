@@ -9278,6 +9278,12 @@ impl App {
                 }
             }
         }
+        if self.frame_count == crate::demo::my_lights::MINIMIZE_FRAME
+            && crate::demo::my_lights::mode().is_some()
+            && crate::demo::my_lights::minimized()
+        {
+            ui::widgets::minimize_floater(&self.egui_ctx, crate::ui::my_lights::WINDOW);
+        }
         // where the follow lights are, against the avatar and its facing,
         // when the lights are set and when the capture is near
         if (self.frame_count == crate::demo::my_lights::FRAME || self.frame_count == crate::demo::my_lights::FRAME + 300)
@@ -20655,6 +20661,10 @@ impl App {
                         &mut self.world,
                         &poses,
                         &mut self.panels.my_lights,
+                        crate::ui::my_lights::View {
+                            interface_hidden: self.interface.hidden || self.interface.ui_off,
+                            minimized: ui::widgets::floater_minimized(&ctx, crate::ui::my_lights::WINDOW),
+                        },
                     );
                 }
                 if !bare {

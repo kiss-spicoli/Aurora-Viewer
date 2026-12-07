@@ -28,7 +28,7 @@ use glam::Vec3;
 use uuid::Uuid;
 
 mod world;
-pub use world::{LightTool, apply_switch};
+pub use world::{LightTool, View, apply_switch};
 
 pub const WINDOW: &str = "my_lights";
 
