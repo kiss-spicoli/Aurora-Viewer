@@ -187,6 +187,16 @@ These items are on the list but not built:
 - A visible glow on a light that stands in for a lamp
 - Grid snapping, and a position readout on the handles
 
+## Credits
+
+- **My Lights** is a port of the light rig from KStorm. It was written by chanayane for
+  [AyaneStorm](https://github.com/AyaneStorm/ayanestorm) and extended by Kissmy Spicoli in
+  [KStorm](https://github.com/kiss-spicoli/KStorm) with spots, fixed placement, boost,
+  fixed aim and rigs.
+- This build is based on [Aurora Viewer](https://github.com/Aurora-Viewer/Aurora-Viewer).
+  Full copyright and licence notices are in
+  [NOTICE.md](https://github.com/kiss-spicoli/Aurora-Viewer/blob/@TAG@/NOTICE.md).
+
 ## Privacy
 
 This fork runs no servers and collects no data. To use Second Life, the viewer sends your login
