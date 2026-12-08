@@ -5077,6 +5077,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_PROJECTOR=1`, `point`, `cluster`, `cluster-orbit`, `cluster-scan` or `cluster-bench` | Projectors and overlapping shadow-map transitions |
 | `AURORA_DEMO_MY_LIGHTS=1\|only\|off\|negative\|negfloor\|fogspot\|negfogspot\|fogoff\|key\|rim\|floor\|plaza\|plaza-off` | My Lights around our avatar at dusk: a key spot, a rim light, a fixed floor spot, or one of them alone (see Details) |
 | `AURORA_DEMO_MY_LIGHTS_WINDOW=1\|edit\|edit-minimized` | With `AURORA_DEMO_MY_LIGHTS`: the My Lights window open on the first light (`edit`: with its handles; `edit-minimized`: then minimized) |
+| `AURORA_DEMO_BANDS=1\|show` | Distance bands on for the session: a warm, brighter Mid and a dim blue Far (see Details) |
 | `AURORA_DEMO_SKY=<gamma>[,<haze>[,<ambient>[,<probe ambiance>]]]\|midday` | EEP sky with this gamma, classic unless it has a probe ambiance; or the library Midday |
 | `AURORA_DEMO_WATER_EEP=<fresnel offset>,<fresnel scale>,<blur>,<normal scale>[,<fog r,g,b>[,<fog density>]]` | Water of the `AURORA_DEMO_SKY` day with these values, out-of-range ones included |
 | `AURORA_DEMO_SKY_FLAGS=<flags>\|none` | Settings flags of the `AURORA_DEMO_SKY` day (rights of the sky and water snapshots) |
@@ -5632,6 +5633,12 @@ both open states and the selection count. Capture at frame 620.
   view: compare the two images to measure what the spot adds there.
   The lights are for the session: nothing is written to the account's
   `my_lights.json`.
+- **`AURORA_DEMO_BANDS=1|show`**: from frame 300, distance bands with the
+  automatic edges, Mid +0.5 stops and warm, Far -2 stops and blue, the sky
+  with it; `show` also colours Mid amber and Far blue. Nothing is saved. With
+  `AURORA_DEMO_MY_LIGHTS` its lights keep their brightness. Water, clouds,
+  particles and weather do not follow the bands yet. The exposure is held, so
+  compare with a launch without the variable.
 - **`AURORA_DEMO_MY_LIGHTS_WINDOW=1|edit|edit-minimized`**: with `AURORA_DEMO_MY_LIGHTS`, the
   My Lights window opens when the lights are set (frame 300), the
   scenario's first light selected: capture at frame 640 to check the

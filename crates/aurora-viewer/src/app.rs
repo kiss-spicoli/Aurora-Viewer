@@ -9278,6 +9278,16 @@ impl App {
                 }
             }
         }
+        // AURORA_DEMO_BANDS: after the demo's lights, which replace the set,
+        // and for this session only like them
+        if self.frame_count == crate::demo::my_lights::FRAME
+            && let Some(bands) = crate::world::distance_bands::demo_override()
+        {
+            let mut set = self.world.my_lights.lights.clone();
+            set.bands = bands;
+            self.world.my_lights.set_session(set);
+            log::info!("demo distance bands: {bands:?}");
+        }
         if self.frame_count == crate::demo::my_lights::MINIMIZE_FRAME
             && crate::demo::my_lights::mode().is_some()
             && crate::demo::my_lights::minimized()
@@ -14347,6 +14357,7 @@ impl App {
             fog_density: env.fog_density,
             exposure: self.photo_exposure(),
             exposure_lock: self.viewfinder_on() && self.snapshots.vf.ae_lock,
+            bands: self.world.my_lights.lights.bands.frame(self.settings.draw_distance),
             tonemap_mix: self.settings.tonemap_mix,
             sharpen: self.settings.sharpen,
             glow: self.settings.glow,
@@ -23693,6 +23704,7 @@ impl App {
                     &camera_spot,
                     &self.ui_images,
                     self.settings.local_light_count as usize,
+                    self.settings.draw_distance,
                 );
                 if self.my_lights_ui.take_light_preferences() {
                     ui::widgets::open_floater(&ctx, ui::options::WINDOW, &mut self.panels.settings);

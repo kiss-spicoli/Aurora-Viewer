@@ -16,12 +16,15 @@
 //! only edits `world::my_lights`; the lights' logic stays there, and every
 //! change is saved by its store. Left out until their own parts land:
 //! presets, the projector texture, the backend choice (Aurora has one path),
-//! and KStorm's dark, eye, background, freeze and poser controls.
+//! and KStorm's dark, eye, background, freeze and poser controls. It also
+//! holds the distance bands (`world::distance_bands`), folded under the
+//! switches.
 
 use super::widgets::{self, ActionKind, Floater};
 use crate::scene::spot_images::IMAGES;
 use crate::theme::Palette;
 use crate::world::World;
+use crate::world::distance_bands::{DistanceBands, EXPOSURE_RANGE, INNER_RANGE, MIN_EDGE_SPACING, OUTER_RANGE};
 use crate::world::my_lights::{self, MAX_FIXED_OFFSET, MAX_INTENSITY, MIN_INTENSITY, MyLight, Placement};
 use egui::{RichText, Vec2};
 use glam::Vec3;
@@ -112,6 +115,73 @@ pub struct MyLightsUi {
     max_nearby: usize,
     /// Images the window shows, for the app to fetch.
     pub wanted_images: std::collections::HashSet<Uuid>,
+}
+
+/// The distance bands: KStorm's Distance Bands pane
+/// (floater_ks_lighting_distance_bands.xml), without its Subject and water
+/// controls, which are not ported yet.
+fn bands(ui: &mut egui::Ui, p: &Palette, bands: &mut DistanceBands, draw_distance: f32) {
+    let title = aurora_i18n::tr!("my-lights-bands");
+    widgets::collapsing(ui, p, "my_lights_bands", title, bands.enabled, |ui| {
+        let slider = super::environment::slider;
+        ui.columns(2, |cols| {
+            widgets::switch_labeled(&mut cols[0], p, &mut bands.enabled, aurora_i18n::tr!("my-lights-bands-on"))
+                .on_hover_text(aurora_i18n::tr!("my-lights-bands-on-help"));
+            cols[1].add_enabled_ui(bands.enabled, |ui| {
+                widgets::switch_labeled(ui, p, &mut bands.show, aurora_i18n::tr!("my-lights-bands-show"))
+                    .on_hover_text(aurora_i18n::tr!("my-lights-bands-show-help"));
+            });
+        });
+        ui.add_enabled_ui(bands.enabled, |ui| {
+            let (inner, outer) = bands.edges(draw_distance);
+            let text = aurora_i18n::tr!(
+                "my-lights-bands-edges",
+                inner = format!("{inner:.1}"),
+                outer = format!("{outer:.1}")
+            );
+            ui.label(RichText::new(text).color(p.muted));
+            let was_manual = bands.manual_edges;
+            widgets::checkbox(ui, p, &mut bands.manual_edges, aurora_i18n::tr!("my-lights-bands-manual"))
+                .on_hover_text(aurora_i18n::tr!("my-lights-bands-manual-help"));
+            if bands.manual_edges {
+                // taken by hand from where the edges are now
+                if !was_manual {
+                    (bands.inner, bands.outer) = (inner, outer);
+                }
+                slider(ui, p, aurora_i18n::tr!("my-lights-bands-inner"), &mut bands.inner, INNER_RANGE);
+                if slider(ui, p, aurora_i18n::tr!("my-lights-bands-outer"), &mut bands.outer, OUTER_RANGE).changed() {
+                    bands.outer = bands.outer.max(bands.inner * MIN_EDGE_SPACING);
+                }
+            }
+            for (title, exposure, tint, id) in [
+                (
+                    aurora_i18n::tr!("my-lights-bands-mid"),
+                    &mut bands.mid_exposure,
+                    &mut bands.mid_tint,
+                    "my_lights_band_mid",
+                ),
+                (
+                    aurora_i18n::tr!("my-lights-bands-far"),
+                    &mut bands.far_exposure,
+                    &mut bands.far_tint,
+                    "my_lights_band_far",
+                ),
+            ] {
+                ui.horizontal(|ui| {
+                    ui.label(title);
+                    let mut c = srgb_bytes(*tint);
+                    if widgets::color_button(ui, p, id, &mut c, false)
+                        .on_hover_text(aurora_i18n::tr!("my-lights-bands-tint-help"))
+                        .changed()
+                    {
+                        *tint = srgb_floats(c);
+                    }
+                });
+                slider(ui, p, aurora_i18n::tr!("my-lights-bands-brightness"), exposure, EXPOSURE_RANGE)
+                    .on_hover_text(aurora_i18n::tr!("my-lights-bands-brightness-help"));
+            }
+        });
+    });
 }
 
 /// Where a light is, for the list: here, away in a region not loaded, or
@@ -273,6 +343,7 @@ impl MyLightsUi {
         camera: &CameraSpot,
         images: &std::collections::HashMap<Uuid, egui::TextureHandle>,
         max_nearby: usize,
+        draw_distance: f32,
     ) {
         self.max_nearby = max_nearby;
         self.pick_texture(ctx, p, world, images);
@@ -290,6 +361,7 @@ impl MyLightsUi {
         floater.show(ctx, p, open, |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 self.header(ui, p, world);
+                bands(ui, p, &mut world.my_lights.lights.bands, draw_distance);
                 widgets::divider(ui, p);
                 self.list(ui, p, world);
                 widgets::divider(ui, p);
@@ -1013,7 +1085,7 @@ mod tests {
             let mut texts = Vec::new();
             for _ in 0..30 {
                 texts = frames.run(Vec::new(), |ui| {
-                    window.show(ui.ctx(), &p, world, &mut true, &camera, &Default::default(), 8)
+                    window.show(ui.ctx(), &p, world, &mut true, &camera, &Default::default(), 8, 256.0)
                 });
             }
             texts.into_iter().map(|t| t.source).collect::<Vec<_>>()

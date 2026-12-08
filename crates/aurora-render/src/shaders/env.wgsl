@@ -642,6 +642,10 @@ fn sky_pixel(in: SkyOut) -> vec4<f32> {
         let wf = water_fog_view(dir * 512.0, frame.water_normal.w);
         col = col * wf.transmission + wf.color;
     }
+    // Distance bands: the sky is always Far
+    if (bands_on()) {
+        col = band_shown(col * frame.band_far.rgb, vec2<f32>(1.0));
+    }
     return vec4<f32>(col, 1.0);
 }
 
@@ -967,13 +971,18 @@ fn terrain_color(in: TerrainOut) -> vec3<f32> {
         // `classic_shadowed`, so the caustics lift it here)
         let local = ll_local_diffuse(albedo, n, in.world_pos, in.clip.xy);
         let hazed = ll_haze(ll_classic_sun_ambient(albedo, n, sh, in.clip.xy, a) * ll_final_scale() + local + wet_light + albedo*water_caustic_light(in.world_pos,n)*shadow_lift(sh), a);
-        var color=water_scene_lit(hazed,local*a.atten,in.world_pos);
+        let gain=band_gain(in.world_pos);
+        var color=water_scene_lit(band_split(hazed,local*a.atten,gain),local*a.atten,in.world_pos);
         if(water_fogs_source(in.world_pos)){color=apply_fog(color,in.world_pos);}
         else{color=weather_fog(color,in.world_pos);}
+        color=band_show(color,in.world_pos);
         return light_tiles_checked(debug_view(color, in.world_pos, n, dist, in.clip.xy), in.world_pos, in.clip.xy);
     }
     let col = shade_pbr(albedo, 0.0, mix(0.92,0.4,wet), mix(0.92,0.4,wet), 1.0, n, v, in.world_pos, sh, in.clip.xy, true) + wet_light + albedo*water_caustic_light(in.world_pos,n)*sh;
-    return light_tiles_checked(debug_view(apply_fog(water_scene_lit(col, shade_pbr_local, in.world_pos), in.world_pos), in.world_pos, n, dist, in.clip.xy), in.world_pos, in.clip.xy);
+    let gain = band_gain(in.world_pos);
+    let lit = water_scene_lit(band_split(col, shade_pbr_local, gain), shade_pbr_local, in.world_pos);
+    let color = band_show(band_haze(apply_fog(lit, in.world_pos), in.world_pos, gain), in.world_pos);
+    return light_tiles_checked(debug_view(color, in.world_pos, n, dist, in.clip.xy), in.world_pos, in.clip.xy);
 }
 
 fn terrain_pbr_shaded(in: TerrainPbrOut) -> Shaded {
@@ -1009,17 +1018,24 @@ fn terrain_pbr_shaded(in: TerrainPbrOut) -> Shaded {
                 + emissive) * ll_final_scale() + local;
             // (the caustics lift the classic sky's shadow themselves, as above)
             color = ll_haze(color + material.color.rgb * water_caustic_light(in.world_pos, n) * shadow_lift(sh), a);
+            let gain = band_gain(in.world_pos);
+            let lamps = local * a.atten;
+            color = band_split(color, lamps, gain);
             if (water_fogs_source(in.world_pos)) {
-                color = apply_fog(water_scene_lit(color, (local + emissive * ll_final_scale()) * a.atten, in.world_pos), in.world_pos);
+                let own = band_split((local + emissive * ll_final_scale()) * a.atten, lamps, gain);
+                color = apply_fog(water_scene_lit(color, own, in.world_pos), in.world_pos);
             } else {
                 color = weather_fog(color, in.world_pos);
             }
         } else {
             color = shade_pbr(material.color.rgb, metal, rough, rough, ao, n, v, in.world_pos, sh, in.clip.xy, false) + emissive;
-            let own = shade_pbr_local + emissive;
+            let gain = band_gain(in.world_pos);
+            let own = band_split(shade_pbr_local + emissive, shade_pbr_local, gain);
             color += material.color.rgb * water_caustic_light(in.world_pos, n) * sh;
-            color = apply_fog(water_scene_lit(color, own, in.world_pos), in.world_pos);
+            color = band_split(color, shade_pbr_local, gain);
+            color = band_haze(apply_fog(water_scene_lit(color, own, in.world_pos), in.world_pos), in.world_pos, gain);
         }
+        color = band_show(color, in.world_pos);
         color = debug_view(color, in.world_pos, n, dist, in.clip.xy);
         g_albedo = material.color.rgb;
         out = Shaded(vec4<f32>(light_tiles_checked(color, in.world_pos, in.clip.xy), 1.0), n, rough, metal);
