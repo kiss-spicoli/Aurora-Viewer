@@ -15,7 +15,7 @@
 use super::environment::{colour_names, compass_point};
 use super::widgets;
 use crate::theme::Palette;
-use crate::weather::fog::{FOG_ANISOTROPY, FOG_HEIGHT};
+use crate::weather::fog::{FOG_ANISOTROPY, FOG_BASE, FOG_DEPTH, FOG_HEIGHT};
 use crate::weather::{
     AuroraColours, DEEP_SNOW_REACH, FogTier, PUDDLE_DISTANCE, Precipitation, SNOW_DISTANCE, WeatherQuality, WeatherSettings,
 };
@@ -29,7 +29,7 @@ pub const WINDOW_SIZE: Vec2 = Vec2::new(700.0, 880.0);
 pub const WINDOW_MIN_SIZE: Vec2 = Vec2::new(360.0, 320.0);
 /// The least width of a column of cards at a text scale of 1: one more
 /// column fits each time the body widens by this much (and a gap).
-const COLUMN_MIN_W: f32 = 300.0;
+pub(crate) const COLUMN_MIN_W: f32 = 300.0;
 /// Narrower than this body width at a text scale of 1, the summary
 /// compacts: a smaller picture and title.
 const COMPACT_SUMMARY_W: f32 = 520.0;
@@ -43,9 +43,9 @@ const COMPASS_MIN: f32 = 84.0;
 const AURORA_PREVIEW_H: f32 = 70.0;
 /// The size of a row's label and of its value.
 const LABEL_SIZE: f32 = 12.5;
-const VALUE_SIZE: f32 = 12.0;
+pub(crate) const VALUE_SIZE: f32 = 12.0;
 /// The size of the words under a slider's ends.
-const ENDS_SIZE: f32 = 11.0;
+pub(crate) const ENDS_SIZE: f32 = 11.0;
 /// The compass steps of the wind's direction (degrees), as its slider had.
 const DIRECTION_STEP: f32 = 5.0;
 
@@ -119,7 +119,7 @@ enum Card {
 
 /// How many columns of cards a body `width` wide holds, each at least
 /// `column_min` wide: 1 to 5.
-fn column_count(width: f32, gap: f32, column_min: f32) -> usize {
+pub(crate) fn column_count(width: f32, gap: f32, column_min: f32) -> usize {
     (((width + gap) / (column_min + gap)).floor() as usize).clamp(1, 5)
 }
 
@@ -391,14 +391,14 @@ fn chip(ui: &mut egui::Ui, p: &Palette, icon: &str, tint: egui::Color32, text: &
 
 /// The switch on a card's title row, on its right: what it turns on and
 /// its tip.
-struct Head<'a> {
-    on: &'a mut bool,
-    tip: &'a str,
+pub(crate) struct Head<'a> {
+    pub(crate) on: &'a mut bool,
+    pub(crate) tip: &'a str,
 }
 
 /// A card: its icon and title, its switch on the right of the title
 /// (`head`), then its rows, given whether that switch is on.
-fn card<R>(
+pub(crate) fn card<R>(
     ui: &mut egui::Ui,
     p: &Palette,
     icon: &str,
@@ -427,7 +427,7 @@ fn card<R>(
 
 /// A row's label with its tip, cut to `width` so that a long one cannot
 /// run under what is on its right.
-fn label(ui: &mut egui::Ui, p: &Palette, text: &str, tip: &str, width: f32) {
+pub(crate) fn label(ui: &mut egui::Ui, p: &Palette, text: &str, tip: &str, width: f32) {
     ui.allocate_ui_with_layout(Vec2::new(width.max(0.0), 18.0), Layout::left_to_right(Align::Center), |ui| {
         ui.add(egui::Label::new(RichText::new(text).size(LABEL_SIZE).color(p.ink)).truncate())
             .on_hover_text(tip);
@@ -435,7 +435,7 @@ fn label(ui: &mut egui::Ui, p: &Palette, text: &str, tip: &str, width: f32) {
 }
 
 /// A setting with a switch on its right, its icon before its label.
-fn switch_row(ui: &mut egui::Ui, p: &Palette, icon: &str, text: &str, tip: &str, on: &mut bool) -> egui::Response {
+pub(crate) fn switch_row(ui: &mut egui::Ui, p: &Palette, icon: &str, text: &str, tip: &str, on: &mut bool) -> egui::Response {
     ui.horizontal(|ui| {
         widgets::glyph(ui, icon, p.muted, 15.0);
         let gap = ui.spacing().item_spacing.x;
@@ -448,7 +448,7 @@ fn switch_row(ui: &mut egui::Ui, p: &Palette, icon: &str, text: &str, tip: &str,
 
 /// A slider under its label, its value in words on the right, and the
 /// words of its two ends under it (`ends`).
-fn slider_row(
+pub(crate) fn slider_row(
     ui: &mut egui::Ui,
     p: &Palette,
     (text, tip): (&str, &str),
@@ -790,7 +790,9 @@ fn wind_rows(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings) {
     let side = compass_side(ui.available_width());
     ui.horizontal_top(|ui| {
         ui.vertical(|ui| {
-            ui.add_enabled_ui(!w.wind_follow_region, |ui| compass(ui, p, w, side));
+            ui.add_enabled_ui(!w.wind_follow_region, |ui| {
+                compass(ui, p, &mut w.wind_from, side, aurora_i18n::tr!("ui-weather-wind-from-tip"));
+            });
             let summary = wind_summary(w);
             ui.allocate_ui_with_layout(Vec2::new(side, 16.0), Layout::top_down(Align::Center), |ui| {
                 ui.label(RichText::new(summary).size(ENDS_SIZE).color(p.muted));
@@ -845,7 +847,7 @@ fn wind_rows(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings) {
 
 /// The side of the wind's compass in a card row `width` wide: about a
 /// third of it (0.36), between [`COMPASS_MIN`] and [`COMPASS`].
-fn compass_side(width: f32) -> f32 {
+pub(crate) fn compass_side(width: f32) -> f32 {
     (width * 0.36).clamp(COMPASS_MIN, COMPASS)
 }
 
@@ -867,9 +869,10 @@ fn at(center: egui::Pos2, radius: f32, degrees: f32) -> egui::Pos2 {
 }
 
 /// The wind's compass, north up: a dot on its rim where the wind comes
-/// from, an arrow the way it blows. A click or a drag sets where it comes
-/// from.
-fn compass(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings, side: f32) {
+/// `from` (degrees clockwise from north), an arrow the way it blows. A
+/// click or a drag sets where it comes from, in the slider's steps. The
+/// Weather page's wind and the Sea page's (`environment/sea.rs`).
+pub(crate) fn compass(ui: &mut egui::Ui, p: &Palette, from: &mut f32, side: f32, tip: impl Into<egui::WidgetText>) {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(side), Sense::click_and_drag());
     let enabled = ui.is_enabled();
     if enabled
@@ -877,9 +880,9 @@ fn compass(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings, side: f32) {
         && let Some(pos) = resp.interact_pointer_pos()
         && pos.distance(rect.center()) > 4.0
     {
-        w.wind_from = snap_direction(bearing(rect.center(), pos));
+        *from = snap_direction(bearing(rect.center(), pos));
     }
-    let resp = resp.on_hover_text(aurora_i18n::tr!("ui-weather-wind-from-tip"));
+    let resp = resp.on_hover_text(tip);
     if enabled {
         resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     }
@@ -906,8 +909,8 @@ fn compass(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings, side: f32) {
         );
     }
     // where it comes from, on the rim; the arrow points the way it blows
-    painter.circle_filled(at(c, r * 0.84, w.wind_from), 4.0, fade(p.teal));
-    let to = w.wind_from + 180.0;
+    painter.circle_filled(at(c, r * 0.84, *from), 4.0, fade(p.teal));
+    let to = *from + 180.0;
     let tip = at(c, r * 0.42, to);
     let back = r * 0.3;
     let wing_l = at(c, back, to + 145.0);
@@ -980,6 +983,17 @@ fn fog_word(v: f32) -> &'static str {
     }
 }
 
+fn own_level_id() -> egui::Id {
+    egui::Id::unique("weather_fog_own_level")
+}
+
+/// The altitude the Fog card's "Set to my level" takes (m; None: not in the
+/// world). Handed through egui's memory, not the settings, which are saved
+/// whenever they change.
+pub fn set_own_level(ctx: &egui::Context, level: Option<f32>) {
+    ctx.data_mut(|d| d.insert_temp(own_level_id(), level));
+}
+
 /// "Fog": how it is drawn, how thick and how high, how the wind carries
 /// it, its glow around the lights, and its colour (weather/fog.rs).
 fn fog_card(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings) {
@@ -992,6 +1006,64 @@ fn fog_card(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings) {
         w.fog_on = on;
         ui.add_enabled_ui(on, |ui| fog_rows(ui, p, w));
     });
+}
+
+/// Where the fog lies: on the ground, or as a flat layer at an altitude
+/// (a platform, a skybox) with how far it reaches under it.
+fn fog_base_rows(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings) {
+    let level: Option<f32> = ui.data(|d| d.get_temp::<Option<f32>>(own_level_id())).flatten();
+    let own = level.map(|z| z.round().clamp(*FOG_BASE.start(), *FOG_BASE.end()));
+    ui.horizontal(|ui| {
+        let gap = ui.spacing().item_spacing.x;
+        let options = [
+            (aurora_i18n::tr!("ui-weather-fog-base-terrain"), true),
+            (aurora_i18n::tr!("ui-weather-fog-base-fixed"), true),
+        ];
+        let width = ui.available_width() - widgets::segmented_size(ui, &options).x - gap;
+        label(
+            ui,
+            p,
+            aurora_i18n::tr!("ui-weather-fog-base"),
+            aurora_i18n::tr!("ui-weather-fog-base-tip"),
+            width,
+        );
+        let mut i = usize::from(w.fog_fixed_base.is_some());
+        if widgets::segmented(ui, p, &mut i, &options) {
+            w.fog_fixed_base = (i == 1).then(|| w.fog_fixed_base.or(own).unwrap_or(0.0));
+        }
+    });
+    let Some(mut base) = w.fog_fixed_base else {
+        return;
+    };
+    ui.horizontal(|ui| {
+        ui.label(aurora_i18n::tr!("ui-weather-fog-altitude"));
+        ui.add(
+            egui::DragValue::new(&mut base)
+                .range(FOG_BASE)
+                .speed(0.5)
+                .max_decimals(0)
+                .suffix(" m"),
+        );
+        let here = ui
+            .add_enabled(own.is_some(), egui::Button::new(aurora_i18n::tr!("ui-weather-fog-here")))
+            .on_hover_text(aurora_i18n::tr!("ui-weather-fog-here-tip"));
+        if here.clicked() {
+            base = own.unwrap_or(base);
+        }
+    });
+    w.fog_fixed_base = Some(base);
+    let depth = format!("{:.0} m", w.fog_depth);
+    slider_row(
+        ui,
+        p,
+        (
+            aurora_i18n::tr!("ui-weather-fog-depth"),
+            aurora_i18n::tr!("ui-weather-fog-depth-tip"),
+        ),
+        &depth,
+        None,
+        egui::Slider::new(&mut w.fog_depth, FOG_DEPTH),
+    );
 }
 
 /// The "Fog" card's rows, under its switch.
@@ -1039,6 +1111,7 @@ fn fog_rows(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings) {
         Some((aurora_i18n::tr!("ui-weather-fog-low"), aurora_i18n::tr!("ui-weather-fog-high"))),
         egui::Slider::new(&mut w.fog_height, FOG_HEIGHT).logarithmic(true),
     );
+    fog_base_rows(ui, p, w);
     ui.columns(2, |cols| {
         let [left, right] = cols else { return };
         let drift = format!("{:.0} %", w.fog_drift * 100.0);
@@ -1707,23 +1780,45 @@ fn foot(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings, actions: &mut W
 
 /// The weather's quality, greyed with the main switch.
 fn quality(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings) {
-    ui.add_enabled_ui(w.enabled, |ui| {
+    let mut i = match w.quality {
+        WeatherQuality::Low => 0,
+        WeatherQuality::Medium => 1,
+        WeatherQuality::High => 2,
+    };
+    if quality_row(
+        ui,
+        p,
+        w.enabled,
+        aurora_i18n::tr!("ui-weather-quality-tip"),
+        &mut i,
+        &quality_options(),
+    ) {
+        w.quality = match i {
+            0 => WeatherQuality::Low,
+            1 => WeatherQuality::Medium,
+            _ => WeatherQuality::High,
+        };
+    }
+}
+
+/// A page's quality in its foot (the weather's, and enhanced water's on the
+/// Sea page: environment/sea.rs `foot`): its glyph, its label with `tip`,
+/// and the choices, greyed unless `enabled`. Whether `selected` changed.
+pub(crate) fn quality_row(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    enabled: bool,
+    tip: &str,
+    selected: &mut usize,
+    options: &[(&str, bool)],
+) -> bool {
+    ui.add_enabled_ui(enabled, |ui| {
         widgets::glyph(ui, "adjustments-horizontal-filled", p.muted, 15.0);
         ui.label(RichText::new(aurora_i18n::tr!("ui-weather-quality")).size(LABEL_SIZE).color(p.ink))
-            .on_hover_text(aurora_i18n::tr!("ui-weather-quality-tip"));
-        let mut i = match w.quality {
-            WeatherQuality::Low => 0,
-            WeatherQuality::Medium => 1,
-            WeatherQuality::High => 2,
-        };
-        if widgets::segmented(ui, p, &mut i, &quality_options()) {
-            w.quality = match i {
-                0 => WeatherQuality::Low,
-                1 => WeatherQuality::Medium,
-                _ => WeatherQuality::High,
-            };
-        }
-    });
+            .on_hover_text(tip);
+        widgets::segmented(ui, p, selected, options)
+    })
+    .inner
 }
 
 /// The clean-up and, in snow, the snow fill, right to left.

@@ -1,6 +1,7 @@
 //! The weather of this viewer: what the Environment window's "Weather"
 //! section sets, kept in the settings. It is drawn for your view only.
 
+pub mod sea;
 use glam::Vec2;
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
@@ -166,6 +167,13 @@ pub struct WeatherSettings {
     pub fog_density: f32,
     /// How high it reaches before it thins to a third (m).
     pub fog_height: f32,
+    /// The altitude (m) of a flat fog layer, for a platform or a skybox;
+    /// None: the fog pools on the ground. For the session only, and dropped
+    /// by a teleport: an altitude rarely suits another place.
+    #[serde(skip)]
+    pub fog_fixed_base: Option<f32>,
+    /// How far such a layer reaches under its altitude before it thins (m).
+    pub fog_depth: f32,
     /// How much of the wind's speed carries it (0..1).
     pub fog_drift: f32,
     /// It takes the sky's light alone, as the haze does; off, `fog_colour`.
@@ -268,6 +276,8 @@ impl Default for WeatherSettings {
             fog_on: false,
             fog_density: fog::FOG_DENSITY_DEFAULT,
             fog_height: fog::FOG_HEIGHT_DEFAULT,
+            fog_fixed_base: None,
+            fog_depth: fog::FOG_DEPTH_DEFAULT,
             fog_drift: fog::FOG_DRIFT_DEFAULT,
             fog_follow_sky: true,
             fog_colour: fog::FOG_COLOUR_DEFAULT,
@@ -578,6 +588,19 @@ impl WeatherSettings {
         if self.snow_settles { wet.max(snow) } else { wet }
     }
 
+    /// How wide the footprints' map is (m).
+    pub fn footprints_reach(&self) -> f32 {
+        env_footprints_reach()
+            .filter(|_| !self.touched)
+            .unwrap_or(self.snow_footprints_reach)
+            .clamp(32.0, 64.0)
+    }
+
+    /// Whether deep snow is asked for (the setting, or AURORA_SNOW_DEEP).
+    pub fn deep_snow_wanted(&self) -> bool {
+        env_snow_deep().filter(|_| !self.touched).unwrap_or(self.snow_deep)
+    }
+
     pub fn rain_look(&self, wind: &Wind) -> aurora_render::RainLook {
         // in snow, the puddles' switch and distance are the lying snow's
         let snowing = self.snowing();
@@ -593,6 +616,8 @@ impl WeatherSettings {
             snow: if self.snowing() { self.flake_scale() } else { 0.0 },
             // the app gives the detail texture's slot (scene/snow_detail.rs)
             snow_detail: 0,
+            water_foam: 0,
+            snow_rough: 0,
             // the app gives AURORA_SNOW_LYING's floor (demo captures)
             snow_lying: 0.0,
             memory_reach: self.memory_reach(),
@@ -606,7 +631,7 @@ impl WeatherSettings {
             // puddles' own switch, and the snow melting away still showed
             snow_settles: self.snow_settles,
             footprints: self.snow_footprints && self.snow_settles,
-            trail_extent: self.snow_footprints_reach.clamp(32.0, 64.0),
+            trail_extent: self.footprints_reach(),
             // the app centres it on my avatar
             trail_centre: [0.0; 2],
             ice: self.ice && self.puddles,
@@ -778,6 +803,17 @@ fn env_quality() -> Option<WeatherQuality> {
 fn env_snow_deep() -> Option<bool> {
     static DEEP: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
     *DEEP.get_or_init(|| std::env::var("AURORA_SNOW_DEEP").ok().map(|v| v.trim() == "1"))
+}
+
+/// `AURORA_SNOW_FOOTPRINTS_REACH=<m>`: the footprints' reach until the menu
+/// is used (demo captures: whatever the shared settings hold).
+fn env_footprints_reach() -> Option<f32> {
+    static REACH: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    *REACH.get_or_init(|| {
+        std::env::var("AURORA_SNOW_FOOTPRINTS_REACH")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+    })
 }
 
 /// `AURORA_SNOW_DEEP_REACH=<m>`: deep snow's reach until the menu is used
