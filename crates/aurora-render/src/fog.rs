@@ -103,10 +103,13 @@ pub fn grid(quality: u32) -> ([u32; 3], f32) {
 }
 
 /// Extinction at the ground (1/m) for the density slider (0..1): 0.4, the
-/// default, sees about 150 m; 1 about 25 m; 0 a faint mist.
+/// default, sees about 150 m; 0.8, where a pea-souper begins, about 13 m;
+/// 1 about 8 m; 0 a faint mist. Up to half the slider it grows as its square;
+/// from there it eases to three times that by 0.8, so a pea-souper is one.
 pub fn base_extinction(density: f32) -> f32 {
     let d = density.clamp(0.0, 1.0);
-    0.0015 + 0.1185 * d * d
+    let t = ((d - 0.5) / 0.3).clamp(0.0, 1.0);
+    (0.0015 + 0.1185 * d * d) * (1.0 + 2.0 * t * t * (3.0 - 2.0 * t))
 }
 
 /// The region sky's haze against the default sky's (the Legacy haze's
@@ -1454,7 +1457,12 @@ mod tests {
         // three optical depths: what is left of a surface's light is 5 %
         let seen = |d: f32| 3.0 / base_extinction(d);
         assert!((120.0..180.0).contains(&seen(0.4)), "{}", seen(0.4));
-        assert!(seen(1.0) < 30.0 && seen(0.0) > 1000.0);
+        assert!(seen(0.0) > 1000.0);
+        // a pea-souper (0.8 and over) hides what is a dozen metres away
+        assert!((12.0..14.0).contains(&seen(0.8)), "{}", seen(0.8));
+        assert!((8.0..9.0).contains(&seen(1.0)), "{}", seen(1.0));
+        // the lighter half of the slider is the plain square
+        assert_eq!(base_extinction(0.5), 0.0015 + 0.1185 * 0.25);
         let mut last = 0.0;
         for i in 0..=10 {
             let e = base_extinction(i as f32 / 10.0);

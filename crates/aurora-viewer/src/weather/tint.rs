@@ -142,7 +142,7 @@ impl WeatherSettings {
                 self.fog_follows_fall = false;
                 self.fog_follow_sky = false;
                 self.fog_colour = [0.78, 0.62, 0.42];
-                self.fog_density = 0.75;
+                self.fog_density = 0.6;
                 self.fog_height = 20.0;
                 self.fog_drift = 1.0;
                 self.wind_on = true;
