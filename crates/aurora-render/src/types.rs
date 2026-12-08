@@ -2487,6 +2487,11 @@ pub struct FogLook {
     /// How fast it thins with height above the ground it pools on (m: the
     /// height over which it falls to a third).
     pub height: f32,
+    /// A flat layer at a chosen altitude in place of the ground
+    /// (`[base, depth]`, m): the fog thins above `base` as it does above the
+    /// ground, and also below `base - depth`. None: it pools on the ground,
+    /// full below it.
+    pub layer: Option<[f32; 2]>,
     /// Its own colour (linear RGB, the light it scatters); None: white, the
     /// sky's light alone colours it as it does the haze.
     pub color: Option<[f32; 3]>,

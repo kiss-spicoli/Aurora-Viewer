@@ -4569,7 +4569,10 @@ impl Backend {
             self.fog_shelter = false;
             return;
         };
-        let level = crate::fog::ground_level_at(ground, f.camera_pos.truncate()).unwrap_or(f.water_height);
+        let level = match look.layer {
+            Some([base, _]) => base,
+            None => crate::fog::ground_level_at(ground, f.camera_pos.truncate()).unwrap_or(f.water_height),
+        };
         self.fog_terms = Some((look, level));
         fog.upload_ground(&self.queue, ground);
         let changed = if look.tier == FogTier::Height {
@@ -12299,9 +12302,11 @@ impl Backend {
         if let Some((look, ground)) = &self.fog_terms {
             let forward = crate::light_tiles::view_forward(view);
             u.fog_look[..4].copy_from_slice(&crate::fog::frame_terms(look, &f.sky, *ground, forward, crate::fog::MODE_HEIGHT));
+            // a flat layer's depth (0: the fog pools on the ground, full below)
+            u.fog_look[6][3] = look.layer.map_or(0.0, |[_, depth]| depth);
             // the ground the fog lies on, in every view (binding 35)
             if let Some([x, y, side]) = self.fog.as_ref().and_then(|f| f.ground_rect()) {
-                u.fog_look[6] = [x, y, side, 0.0];
+                u.fog_look[6][..3].copy_from_slice(&[x, y, side]);
             }
         }
         u.rain_look = [

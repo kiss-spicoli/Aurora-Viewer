@@ -5149,6 +5149,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_NORTHERN_LIGHTS=off\|<0..1>[,<deg>[,<colours>[,<height>]]]` | The northern lights off, or at this brightness, until the Aurora Weather window is used |
 | `AURORA_FOG=<0..1>\|off` | Fog of this thickness (or none, in a fog demo scene) until the Aurora Weather window is used |
 | `AURORA_FOG_TIER=height\|volumetric\|lights` | How the fog is drawn until the Aurora Weather window is used |
+| `AURORA_FOG_BASE=<metres>\|terrain` | The fog as a flat layer at that altitude, or on the ground, until the Aurora Weather window is used |
 | `AURORA_FOG_COLOUR=sky\|<r>,<g>,<b>` | The fog's colour (the sky's light, or its own in sRGB 0..1) until the Aurora Weather window is used |
 | `AURORA_WEATHER_PRESET=<name>` | An Aurora Weather preset (colour, fall, fog, wind) until the window is used |
 | `AURORA_DEBRIS=<kind>[,stream]` | Aurora Weather's debris (leaves, sand, paper, embers or dust motes) on until the window is used |
@@ -5175,6 +5176,13 @@ both open states and the selection count. Capture at frame 620.
   soon as the avatar turns back (the trees keep the Second Life viewer's
   thresholds, without that margin); with `AURORA_LOD_FADE=0` they pop at
   once, as in Firestorm.
+- **Fog base (`AURORA_FOG_BASE`)**: the Fog card's Base. With
+  `AURORA_DEMO_FOG=ground`, `AURORA_DEMO_ALTITUDE=2000` and
+  `AURORA_FOG_BASE=<m>` a capture shows the camera inside, over or under a
+  flat layer (the demo raises the terrain too: a platform high over low
+  land is checked on the grid). The card's depth applies, from the saved
+  settings. The shelter map reaches 40 m around the camera and 60 m over
+  and under it: past that a roof or a floor does not keep the fog out.
 - **Fog (`AURORA_FOG`, `AURORA_FOG_TIER`, `AURORA_DEMO_FOG`)**: the Fog card
   of the Aurora Weather window, for this viewer only. `AURORA_FOG=<0..1>`
   turns it on at that thickness, `AURORA_FOG_TIER` chooses height fog, the
