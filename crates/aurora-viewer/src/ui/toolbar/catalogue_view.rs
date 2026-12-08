@@ -123,6 +123,7 @@ pub(super) fn category(command: &str) -> Category {
         | "phototools"
         | "phototools_view"
         | "my_lights"
+        | "distance_bands"
         | "360capture"
         | "director"
         | "second_camera"

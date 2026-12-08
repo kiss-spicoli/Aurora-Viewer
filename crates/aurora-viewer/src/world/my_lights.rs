@@ -287,9 +287,6 @@ pub struct MyLights {
     pub only_mine: bool,
     pub beacons: bool,
     pub lights: Vec<MyLight>,
-    /// Distance bands (`world::distance_bands`), set in the same window.
-    /// The master switch does not turn them off: they light nothing.
-    pub bands: crate::world::distance_bands::DistanceBands,
 }
 
 impl Default for MyLights {
@@ -299,7 +296,6 @@ impl Default for MyLights {
             only_mine: false,
             beacons: false,
             lights: Vec::new(),
-            bands: Default::default(),
         }
     }
 }

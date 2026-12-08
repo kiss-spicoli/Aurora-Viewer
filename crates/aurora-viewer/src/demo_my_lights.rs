@@ -196,7 +196,6 @@ pub fn lights(mode: &str, at: Vec3, yaw: f32, region: u64, name: &str, origin: (
         only_mine: mode == "only",
         beacons: false,
         lights,
-        bands: Default::default(),
     }
 }
 

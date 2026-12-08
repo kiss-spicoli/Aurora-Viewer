@@ -75,6 +75,7 @@ pub mod director_look;
 pub mod director_output;
 pub mod director_ruler;
 pub mod display_name;
+pub mod distance_bands;
 pub mod emoji;
 pub mod env_day_editor;
 pub mod env_editor;
@@ -236,6 +237,8 @@ pub struct Panels {
     pub region_tracker: bool,
     /// My Lights (`ui/my_lights.rs`).
     pub my_lights: bool,
+    /// Distance bands (`ui/distance_bands.rs`).
+    pub distance_bands: bool,
     pub beacons: bool,
     pub owned_land: bool,
     pub settings: bool,
@@ -360,6 +363,7 @@ impl Panels {
             world_map: false,
             region_tracker: false,
             my_lights: false,
+            distance_bands: false,
             beacons: false,
             owned_land: false,
             settings: false,

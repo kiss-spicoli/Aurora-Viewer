@@ -11,8 +11,9 @@
 
 //! Distance bands: brightness and tint by distance from the camera, leaving
 //! the local lights (My Lights, prim and worn ones) as they are. KStorm's
-//! Distance Bands (KSBands). Kept with My Lights (`MyLights::bands`), viewer
-//! only. The renderer does the shading (`aurora_render::DistanceBands`).
+//! Distance Bands (KSBands). A viewer setting (`Settings::distance_bands`),
+//! as KStorm's KSBands* are, with a window of its own (`ui::distance_bands`).
+//! The renderer does the shading (`aurora_render::DistanceBands`).
 
 use aurora_render::DistanceBands as FrameBands;
 use glam::Vec3;
@@ -116,8 +117,9 @@ impl DistanceBands {
         })
     }
 
-    /// `AURORA_DEMO_BANDS=1|show`: a warmer, brighter Mid and a dim blue Far
-    /// for that launch, over whatever is saved; `show` colours them too.
+    /// `AURORA_DEMO_BANDS=1|show|window`: a warmer, brighter Mid and a dim
+    /// blue Far for that launch, in place of what is saved; `show` colours
+    /// them too, `window` also opens their window.
     pub fn demo(mode: &str) -> Option<Self> {
         (!mode.is_empty() && mode != "0").then(|| DistanceBands {
             enabled: true,
@@ -131,10 +133,9 @@ impl DistanceBands {
     }
 }
 
-/// The demo's bands, read once (`DistanceBands::demo`).
-pub fn demo_override() -> Option<DistanceBands> {
-    static DEMO: std::sync::OnceLock<Option<DistanceBands>> = std::sync::OnceLock::new();
-    *DEMO.get_or_init(|| std::env::var("AURORA_DEMO_BANDS").ok().and_then(|m| DistanceBands::demo(m.trim())))
+/// `AURORA_DEMO_BANDS`, empty when unset.
+pub fn demo_mode() -> String {
+    std::env::var("AURORA_DEMO_BANDS").map(|m| m.trim().to_owned()).unwrap_or_default()
 }
 
 #[cfg(test)]
