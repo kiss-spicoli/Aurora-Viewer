@@ -5231,7 +5231,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEBRIS=<kind>[,stream]` | Aurora Weather's debris (leaves, sand, paper, embers or dust motes) on until the window is used |
 | `AURORA_DEBRIS_PICTURES=<file>[;<file>…]` | Image files as the debris leaves' and paper's pictures until the window is used |
 | `AURORA_DEMO_TUMBLEWEEDS=1` | Aurora Weather's tumbleweeds start in view, 10 m ahead (demo only) |
-| `AURORA_DEMO_FOG=sunset\|neon\|indoor\|underwater\|shelter\|aerial\|ground` | Fog under a fixed sky with props and a placed camera |
+| `AURORA_DEMO_FOG=sunset\|neon\|indoor\|underwater\|shelter\|aerial\|ground\|dark` | Fog under a fixed sky with props and a placed camera (`dark`: the night sky alone) |
 | `AURORA_DEMO_FOG_SWING=<degrees>` | The fog scene's camera swings side to side, through its view at full speed every 100 frames |
 | `AURORA_SUN_RAYS=<0..1>\|off` | The sun's and the moon's shafts at this strength, or none, whatever Preferences say (see Details) |
 

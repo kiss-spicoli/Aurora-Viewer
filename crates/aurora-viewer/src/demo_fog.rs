@@ -23,6 +23,8 @@
 //!   line where the volume ends.
 //! - `ground`: 4 m over the ground, looking across it at a low angle: the
 //!   fog even over it, without bands at the slices' distances.
+//! - `dark`: `neon`'s night sky alone, no props and the camera left where it
+//!   is, for another scenario's lights in dark fog (`AURORA_DEMO_MY_LIGHTS`).
 
 use super::{HANDLE, height, prim, shape, te};
 use aurora_llsd::{Llsd, llsd_map};
@@ -53,7 +55,7 @@ pub fn scenario() -> Option<&'static str> {
 }
 
 fn parse(value: &str) -> Option<&'static str> {
-    ["sunset", "neon", "indoor", "underwater", "shelter", "aerial", "ground"]
+    ["sunset", "neon", "indoor", "underwater", "shelter", "aerial", "ground", "dark"]
         .into_iter()
         .find(|name| *name == value.trim())
 }
@@ -68,7 +70,7 @@ fn sun_of(name: &str) -> Vec3 {
         // low in the west, in front of the camera
         "sunset" => (180.0f32, 5.0f32),
         // well below the horizon
-        "neon" => (200.0, -25.0),
+        "neon" | "dark" => (200.0, -25.0),
         _ => (150.0, 40.0),
     };
     let (a, e) = (azimuth.to_radians(), elevation.to_radians());
@@ -88,7 +90,7 @@ fn sky(name: &str) -> Llsd {
     let m = Quat::from_rotation_arc(Vec3::X, -sun);
     let (sunlight, horizon, ambient, haze, stars) = match name {
         "sunset" => ([1.0, 0.62, 0.36], [0.8, 0.55, 0.45], [0.32, 0.26, 0.28], 1.4, 0.0),
-        "neon" => ([0.18, 0.2, 0.3], [0.08, 0.09, 0.16], [0.05, 0.05, 0.09], 0.9, 1.0),
+        "neon" | "dark" => ([0.18, 0.2, 0.3], [0.08, 0.09, 0.16], [0.05, 0.05, 0.09], 0.9, 1.0),
         _ => ([0.73, 0.78, 0.9], [0.4954, 0.4954, 0.6399], [0.25, 0.25, 0.25], 1.0, 0.0),
     };
     llsd_map! {
@@ -169,6 +171,8 @@ pub fn camera_at(frame: u64) -> Option<(Vec3, Vec3)> {
 pub fn camera() -> Option<(Vec3, Vec3)> {
     let at = |x: f32, y: f32, up: f32| Vec3::new(x, y, height(x, y) + up);
     Some(match scenario()? {
+        // no view of its own
+        "dark" => return None,
         // east of the posts, looking west into the low sun
         "sunset" => (at(152.0, 128.0, 2.2), at(110.0, 130.0, 6.0)),
         // down the street between the blocks
