@@ -5269,9 +5269,15 @@ impl App {
                 self.restore_local_environment();
             }
             NetEvent::TeleportLocal { .. } | NetEvent::TeleportStarted { .. } => {
+                if matches!(ev, NetEvent::TeleportLocal { .. }) {
+                    // (a teleport within the region; one that leaves it drops
+                    // the layer on arrival, `TeleportFinished`)
+                    self.settings.weather.fog_fixed_base = None;
+                }
                 self.vr_rebase_after_travel();
             }
             NetEvent::TeleportFinished { .. } => {
+                self.settings.weather.fog_fixed_base = None;
                 self.vr_rebase_after_travel();
                 self.stop_local_typing();
                 // (TeleportFinish is the arrival in another region)
@@ -15502,8 +15508,9 @@ impl App {
         // which draws none of it, `FrameParams::scene_paused`)
         if !fp.scene_paused {
             self.scene.update_rain_ground(&self.world, fp.camera_pos, raining);
+            let fog_base = fp.fog.and_then(|f| f.layer).map(|[base, _]| base);
             self.scene
-                .update_fog_ground(&self.world, fp.camera_pos, fp.water_height, fp.fog.is_some());
+                .update_fog_ground(&self.world, fp.camera_pos, fp.water_height, fp.fog.is_some(), fog_base);
         }
         // (the frame's own decision, `fp.scene_paused`, not the pause as it
         // is now: the lists were not built for a frame that began paused,
@@ -23781,6 +23788,9 @@ impl App {
                 let mut lighting = self.panels.personal_lighting;
                 self.env_ui.rlva_locked = self.world.rlva.has("setenv") || self.world.rlva.has("setsphere");
                 let water_before = self.settings.water_effects.clone();
+                // (the Fog card's "Set to my level": about our feet, the
+                // agent's position being the body's middle)
+                crate::ui::weather_window::set_own_level(&ctx, self.in_world().then_some(self.world.agent.position.z - 1.0));
                 let env_actions = self.env_ui.show_selector(
                     &ctx,
                     &p,

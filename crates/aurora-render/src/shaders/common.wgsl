@@ -1855,28 +1855,42 @@ fn fog_phase(c: f32, g: f32) -> f32 {
 }
 
 // What the fog's height leaves of its ground density at `z`, over ground
-// level `base` (1 at and below it, toward the high share far above).
+// level `base` (1 at and below it, toward the high share far above). A flat
+// layer (`fog_look[6].w` its depth, 0 none) also thins below `base - depth`.
 fn fog_height_share(z: f32, base: f32) -> f32 {
     let high = frame.fog_look[0].w;
-    return high + (1.0 - high) * exp(-max(z - base, 0.0) / max(frame.fog_look[0].y, 0.1));
+    let depth = frame.fog_look[6].w;
+    var away = max(z - base, 0.0);
+    if (depth > 0.0) { away += max(base - depth - z, 0.0); }
+    return high + (1.0 - high) * exp(-away / max(frame.fog_look[0].y, 0.1));
 }
 
 // The fog's optical depth along a straight segment of length `len` from
 // height `za` to `zb`, on ground level `base`: the share left high up all
 // along, plus the exponential's exact integral above the ground (and its
-// full value below it).
+// full value below it; a flat layer's second exponential under its depth).
 fn fog_optical_depth(za: f32, zb: f32, len: f32, base: f32) -> f32 {
     let f = frame.fog_look[0];
     let lo = min(za, zb);
     let hi = max(za, zb);
     let dz = hi - lo;
+    let depth = frame.fog_look[6].w;
     var mean_exp: f32;
     if (dz < 1e-3) {
-        mean_exp = exp(-max(lo - base, 0.0) / max(f.y, 0.1));
+        var away = max(lo - base, 0.0);
+        if (depth > 0.0) { away += max(base - depth - lo, 0.0); }
+        mean_exp = exp(-away / max(f.y, 0.1));
     } else {
         // the share below the ground (full density), then the exponential
         // from where the segment leaves it (none when it never does)
-        let below = clamp((base - lo) / dz, 0.0, 1.0);
+        var below = clamp((base - lo) / dz, 0.0, 1.0);
+        if (depth > 0.0) {
+            // full within the layer only, thinning under it
+            let under = base - depth;
+            below = clamp((min(hi, base) - max(lo, under)) / dz, 0.0, 1.0);
+            let k = max(f.y, 0.1);
+            below += k * (exp(-(under - min(hi, under)) / k) - exp(-(under - min(lo, under)) / k)) / dz;
+        }
         let a = max(lo, base);
         let b = max(hi, base);
         let h = max(f.y, 0.1);
