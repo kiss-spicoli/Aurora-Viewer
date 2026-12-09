@@ -371,6 +371,7 @@ struct FrameU {
     band_mid: [f32; 4],
     band_far: [f32; 4],
     band_water: [f32; 4],
+    band_near: [f32; 4],
 }
 
 /// Must match `ShadowParams` in object.wgsl.
@@ -14393,7 +14394,7 @@ impl Backend {
         if let Some(bands) = &f.bands {
             // the bands' colours are never part of a photo
             let show = snapshot.is_none() && !f.photo_job;
-            [main.band_edges, main.band_mid, main.band_far, main.band_water] = bands.uniform(show);
+            [main.band_edges, main.band_mid, main.band_far, main.band_water, main.band_near] = bands.uniform(show);
         }
         if self.fog_volume_now {
             main.fog_look[2][3] = crate::fog::MODE_VOLUME;
