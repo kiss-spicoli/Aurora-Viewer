@@ -1,12 +1,16 @@
 <!-- DRAFT: review and rewrite in your own words before the first release. -->
 
-# @TAG@ (test build, pre-release)
+# @TAG@ (release preview)
 
 > This software is not provided or supported by Linden Lab, the makers of Second Life.
 
 **This is an unofficial test build of a personal fork of Aurora Viewer.** The Aurora Viewer
 project does not provide, review or support it. It is built from the branch `@REF@` at commit
 `@COMMIT@`, which holds changes that are not part of any official Aurora release.
+
+## What's new
+
+@CHANGES@
 
 ## Install
 
@@ -25,11 +29,17 @@ Each file has a `.sha256` beside it to check the download.
 
 - **No automatic updates.** This build never checks for updates and never replaces itself with an
   official Aurora release. New test builds appear on this Releases page.
-- **Report problems here, not to Aurora.** This build has no Report a bug button, and its crash
-  window keeps the report on your computer. The official Aurora project doesn't support this build:
-  please [open an issue on this fork](https://github.com/kiss-spicoli/Aurora-Viewer/issues) instead.
+- **No support.** This is a research prototype. There is no crash or issue support, and the
+  official Aurora project doesn't support it either: please don't report its problems to Aurora.
+  It has no Report a bug button, and its crash window keeps the report on your computer. If it
+  misbehaves, go back to the
+  [official Aurora release](https://github.com/Aurora-Viewer/Aurora-Viewer/releases).
 - **Settings are shared with official Aurora.** If you also use the official viewer on this
-  computer, both read the same settings folder.
+  computer, both read the same settings folder. Settings that only this build has (such as
+  Distance Bands or the fog's Base) may go back to their defaults after you use the official
+  viewer.
+- **Platforms.** The macOS build runs on Apple Silicon Macs only (M1 or later), not Intel Macs.
+  The Linux build needs a recent distribution (Ubuntu 24.04 or newer, or one of the same age).
 
 ## My Lights
 

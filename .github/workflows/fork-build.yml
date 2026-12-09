@@ -5,13 +5,17 @@ name: Fork build
 # fork's main only, because GitHub starts a workflow_dispatch workflow only
 # from the default branch's copy. It is never proposed upstream.
 #
-# - `ref` is the branch to build (by default the testers' integration
-#   branch). The workflow file and the release page always come from main,
-#   so the branch needs neither.
+# - `ref` is the branch to build: by default dev/base, the fork's
+#   development base, pushed here when a preview is cut. The workflow file
+#   and the release page always come from main, so the branch needs neither.
+#   It carries the fork-only change that keeps crash reports on the tester's
+#   computer and hides Report a bug: this prototype has no support.
 # - Without `release_tag` the packages stay as the run's artifacts, which
 #   only a signed-in GitHub user can download: that is the dry run.
-# - With `release_tag` (my-lights-1…, never v1.2.3), a draft pre-release is made on the built
-#   commit. Nothing is public until it is published by hand.
+# - With `release_tag` (preview-2026.12.10…, never v1.2.3), a draft
+#   pre-release, a release preview, is made on the built commit. Its page lists
+#   what changed since the last published preview. Nothing is public until it
+#   is published by hand.
 #
 # No secrets: unsigned Windows zip, ad hoc signed macOS app, no update
 # signature. The build sets no AURORA_VERSION_TAG, so the version keeps its
@@ -25,7 +29,7 @@ on:
       ref:
         description: Branch, tag or commit to build
         type: string
-        default: testers
+        default: dev/base
       windows:
         description: Build Windows
         type: boolean
@@ -39,13 +43,15 @@ on:
         type: boolean
         default: true
       release_tag:
-        description: Make a draft pre-release with this tag, e.g. my-lights-1 (blank for a dry run)
+        description: Make a draft release preview with this tag, e.g. preview-2026.12.10 (blank for a dry run)
         type: string
         default: ''
 
+# A new run for the same ref cancels a dry run, never a run making a preview
+# (that one waits instead).
 concurrency:
   group: fork-build-${{ inputs.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ inputs.release_tag == '' }}
 
 permissions:
   contents: read
@@ -253,6 +259,45 @@ jobs:
         with:
           sparse-checkout: .github
           persist-credentials: false
+      # What changed since the last published preview: the fork's own
+      # commits (those not in upstream's main), and how many came from
+      # upstream. Commits and trees only, no file contents.
+      - name: Changes since the last preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.source.outputs.sha }}
+        run: |
+          out="$RUNNER_TEMP/changes.md"
+          # a history of its own: the checkout above is shallow
+          hist="$RUNNER_TEMP/history"
+          git init --quiet "$hist"
+          fork="https://github.com/$GITHUB_REPOSITORY.git"
+          g() { git -C "$hist" "$@"; }
+          g fetch --quiet --no-tags --filter=blob:none "$fork" "$SHA"
+          g fetch --quiet --no-tags --filter=blob:none "$UPSTREAM" '+refs/heads/main:refs/remotes/upstream/main'
+          prev="$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --limit 50 --json tagName,isPrerelease \
+            --jq '[.[] | select(.isPrerelease)][0].tagName // empty')"
+          prev_sha=""
+          if [ -n "$prev" ]; then
+            prev_sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/$prev" --jq .sha 2>/dev/null || true)"
+            [ -n "$prev_sha" ] && g fetch --quiet --no-tags --filter=blob:none "$fork" "$prev_sha" || prev_sha=""
+          fi
+          if [ -n "$prev_sha" ]; then
+            range="$prev_sha..$SHA"
+            echo "Since **$prev** (\`${prev_sha:0:9}\`):" > "$out"
+          else
+            range="$SHA"
+            echo "The first preview: every change of this fork." > "$out"
+          fi
+          echo >> "$out"
+          own="$(g log --no-merges --max-count=80 --format='- %s (`%h`)' "$range" ^upstream/main)"
+          n_own="$(g rev-list --count --no-merges "$range" ^upstream/main)"
+          n_all="$(g rev-list --count --no-merges $range)"
+          if [ -n "$own" ]; then echo "$own" >> "$out"; else echo "- No change of the fork's own." >> "$out"; fi
+          if [ "$n_own" -gt 80 ]; then echo "- …and $((n_own - 80)) more." >> "$out"; fi
+          echo >> "$out"
+          echo "Also $((n_all - n_own)) changes from the official Aurora project." >> "$out"
+          cat "$out"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: fork-*
@@ -266,7 +311,9 @@ jobs:
           REF: ${{ inputs.ref }}
         run: |
           sed -e "s/@TAG@/$TAG/g" -e "s/@COMMIT@/${SHA:0:9}/g" -e "s#@REF@#$REF#g" \
-            .github/fork-release-page.md > "$RUNNER_TEMP/page.md"
+            .github/fork-release-page.md \
+            | awk -v f="$RUNNER_TEMP/changes.md" '$0 == "@CHANGES@" { while ((getline l < f) > 0) print l; next } { print }' \
+            > "$RUNNER_TEMP/page.md"
           shopt -s nullglob
           files=(dist/*)
           test ${#files[@]} -gt 0
