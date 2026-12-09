@@ -328,6 +328,8 @@ impl App {
         fp.probes = Default::default();
         fp.mirror = None;
         fp.shadows = false;
+        // the studio's own stage: no distance bands over it
+        fp.bands = None;
         fp.water_height = view.floor.z + crate::scene::avatar_studio::WATER_OFFSET;
         let effect_age = self.studio_effect_age();
         if studio_lighting {

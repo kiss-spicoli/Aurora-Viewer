@@ -1238,6 +1238,9 @@ pub struct App {
     worldmap_ui: ui::worldmap::WorldMapUi,
     region_tracker_ui: ui::region_tracker::RegionTrackerUi,
     my_lights_ui: ui::my_lights::MyLightsUi,
+    /// `AURORA_DEMO_BANDS`: used and edited in place of the saved distance
+    /// bands, so nothing of the demo reaches the settings.
+    demo_bands: Option<crate::world::distance_bands::DistanceBands>,
     map_tiles: ui::map_tiles::MapTiles,
     /// Far terrain while it is on (app/far_terrain.rs).
     far_terrain: Option<Box<crate::far_terrain::FarTerrain>>,
@@ -2667,6 +2670,7 @@ impl App {
             worldmap_ui: Default::default(),
             region_tracker_ui: Default::default(),
             my_lights_ui: Default::default(),
+            demo_bands: crate::world::distance_bands::DistanceBands::demo(&crate::world::distance_bands::demo_mode()),
             map_tiles: ui::map_tiles::MapTiles::new(),
             far_terrain: None,
             far_limits: None,
@@ -9434,6 +9438,10 @@ impl App {
                 }
             }
         }
+        // AURORA_DEMO_BANDS=window: the Distance Bands window opens at frame 300
+        if self.frame_count == 300 && crate::world::distance_bands::demo_mode() == "window" {
+            self.panels.distance_bands = true;
+        }
         // AURORA_DEMO_MATERIAL_ARRIVALS: a material nobody uses arrives
         if let Some((id, m)) = crate::demo::material_arrival_due() {
             self.scene.legacy_mats.insert(id, m);
@@ -14519,6 +14527,10 @@ impl App {
             fog_density: env.fog_density,
             exposure: self.photo_exposure(),
             exposure_lock: self.viewfinder_on() && self.snapshots.vf.ae_lock,
+            bands: self
+                .demo_bands
+                .unwrap_or(self.settings.distance_bands)
+                .frame(self.settings.draw_distance),
             tonemap_mix: self.settings.tonemap_mix,
             sharpen: self.settings.sharpen,
             glow: self.settings.glow,
@@ -23951,6 +23963,12 @@ impl App {
                     self.options_ui.open_lights();
                 }
                 self.world.my_lights.save_changes();
+                let draw_distance = self.settings.draw_distance;
+                let demo = self.demo_bands.is_some();
+                let bands = self.demo_bands.as_mut().unwrap_or(&mut self.settings.distance_bands);
+                if ui::distance_bands::show(&ctx, &p, bands, &mut self.panels.distance_bands, draw_distance) && !demo {
+                    self.settings.save();
+                }
                 for wa in wm {
                     match wa {
                         ui::worldmap::WorldMapAction::TrackRegion(name) => {

@@ -5102,6 +5102,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_PROJECTOR=1`, `point`, `cluster`, `cluster-orbit`, `cluster-scan` or `cluster-bench` | Projectors and overlapping shadow-map transitions |
 | `AURORA_DEMO_MY_LIGHTS=1\|only\|off\|negative\|negfloor\|fogspot\|negfogspot\|fogoff\|key\|rim\|floor\|plaza\|plaza-off` | My Lights around our avatar at dusk: a key spot, a rim light, a fixed floor spot, or one of them alone (see Details) |
 | `AURORA_DEMO_MY_LIGHTS_WINDOW=1\|edit\|edit-minimized` | With `AURORA_DEMO_MY_LIGHTS`: the My Lights window open on the first light (`edit`: with its handles; `edit-minimized`: then minimized) |
+| `AURORA_DEMO_BANDS=1\|show\|window` | Distance bands on for the session: a warm, brighter Mid and a dim blue Far (see Details) |
 | `AURORA_DEMO_SKY=<gamma>[,<haze>[,<ambient>[,<probe ambiance>]]]\|midday` | EEP sky with this gamma, classic unless it has a probe ambiance; or the library Midday |
 | `AURORA_DEMO_WATER_EEP=<fresnel offset>,<fresnel scale>,<blur>,<normal scale>[,<fog r,g,b>[,<fog density>]]` | Water of the `AURORA_DEMO_SKY` day with these values, out-of-range ones included |
 | `AURORA_DEMO_SKY_FLAGS=<flags>\|none` | Settings flags of the `AURORA_DEMO_SKY` day (rights of the sky and water snapshots) |
@@ -5760,6 +5761,13 @@ both open states and the selection count. Capture at frame 620.
   come back when the window is expanded. With `AURORA_DEMO_BARS=hidden`
   (the interface hidden at frame 600), no beacon, edge marker nor handle
   is drawn.
+- **`AURORA_DEMO_BANDS=1|show|window`**: distance bands with the automatic
+  edges, Mid +0.5 stops and warm, Far -2 stops and blue, the sky with it;
+  `show` also colours Mid amber and Far blue, `window` opens the Distance
+  Bands window at frame 300. Nothing is saved. Local lights keep their brightness. The water
+  surface follows (its own brightness by band stays at 0). Clouds,
+  particles and weather do not follow the bands yet. The exposure is held, so
+  compare with a launch without the variable.
 - **`AURORA_DEMO_PROJECTOR=1|point`**: four lights, three of them
   projectors: a white projector facing a wall at 4.5 m, which projects
   the demo image (four colour quarters around a white disc), with
