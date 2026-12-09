@@ -17202,9 +17202,14 @@ toolbar-item-loading = インベントリのフォルダがまだ読み込まれ
 
 toolbar-command-distance-bands = 距離帯
 distance-bands-title = 距離帯
+distance-bands-water = 水の明るさ
+distance-bands-water-help = 段数で指定し、距離帯の設定に重ねます。-1で明るさは半分です。水を通して見えるものを含む水全体に適用します。水中の視点には適用しません。
+distance-bands-water-near = 近距離
+distance-bands-water-mid = 中距離
+distance-bands-water-far = 遠距離
 distance-bands-about = カメラからの距離に応じて光を変えます。対象は太陽、月、環境光、空、もや、発光面とフルブライトの面です。プリムのライト、装着中のライト、マイライトは変わりません。変化はあなたの画面だけです。
 distance-bands-on = 距離帯を有効にする
-distance-bands-on-help = カメラからの距離に応じて明るさと色合いを変えます。有効な間は自動露出を固定します。水、雲、パーティクル、天候はまだ対応していません。
+distance-bands-on-help = カメラからの距離に応じて明るさと色合いを変えます。有効な間は自動露出を固定します。雲、パーティクル、天候はまだ対応していません。
 distance-bands-show = 距離帯を表示
 distance-bands-show-help = 画面上で距離帯に色を付けます。中距離は琥珀色、遠距離は青です。近距離は色を付けません。スナップショットには写りません。
 distance-bands-edges = 中距離は { $inner } m から、遠距離は { $outer } m からです。

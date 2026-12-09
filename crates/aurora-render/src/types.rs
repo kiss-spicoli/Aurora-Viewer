@@ -2480,6 +2480,8 @@ pub struct DistanceBands {
     /// Linear gains: brightness times tint.
     pub mid_gain: Vec3,
     pub far_gain: Vec3,
+    /// The water's own brightness in Near, Mid and Far, over the whole water.
+    pub water_gain: Vec3,
     /// Colour the bands on screen.
     pub show: bool,
 }
@@ -2489,15 +2491,16 @@ impl DistanceBands {
     /// EDGE_BLEND_RATIO, indra/newview/ksbands.cpp).
     pub const EDGE_BLEND_RATIO: f32 = 1.25;
 
-    /// The frame's `band_edges`, `band_mid` and `band_far`. `show_allowed`:
-    /// false for a photo.
-    pub(crate) fn uniform(&self, show_allowed: bool) -> [[f32; 4]; 3] {
+    /// The frame's `band_edges`, `band_mid`, `band_far` and `band_water`.
+    /// `show_allowed`: false for a photo.
+    pub(crate) fn uniform(&self, show_allowed: bool) -> [[f32; 4]; 4] {
         let r = Self::EDGE_BLEND_RATIO;
         let mode = if self.show && show_allowed { 2.0 } else { 1.0 };
         [
             [self.inner / r, self.inner * r, self.outer / r, self.outer * r],
             self.mid_gain.extend(mode).to_array(),
             self.far_gain.extend(0.0).to_array(),
+            self.water_gain.extend(0.0).to_array(),
         ]
     }
 }

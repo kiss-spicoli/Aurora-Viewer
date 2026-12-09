@@ -17420,9 +17420,14 @@ toolbar-item-loading = Son dossier de l’inventaire n’est pas encore chargé.
 
 toolbar-command-distance-bands = Zones de distance
 distance-bands-title = Zones de distance
+distance-bands-water = Luminosité de l'eau
+distance-bands-water-help = En diaphragmes, en plus de la zone : -1 donne moitié moins de lumière. Toute l'eau, ce qu'on voit à travers compris. Pas la vue sous l'eau.
+distance-bands-water-near = Proche
+distance-bands-water-mid = Moyenne
+distance-bands-water-far = Lointaine
 distance-bands-about = La lumière selon la distance à la caméra : soleil, lune, lumière ambiante, ciel, brume et surfaces lumineuses ou en pleine luminosité. Les lumières des prims, les lumières portées et Mes lumières ne changent pas. Vous seul le voyez.
 distance-bands-on = Zones de distance activées
-distance-bands-on-help = Change la luminosité et la teinte selon la distance à la caméra. Fige l'exposition automatique tant qu'elles sont activées. L'eau, les nuages, les particules et la météo ne suivent pas encore.
+distance-bands-on-help = Change la luminosité et la teinte selon la distance à la caméra. Fige l'exposition automatique tant qu'elles sont activées. Les nuages, les particules et la météo ne suivent pas encore.
 distance-bands-show = Montrer les zones
 distance-bands-show-help = Colore les zones à l'écran : Moyenne en ambre, Lointaine en bleu. La zone proche reste claire. N'apparaît jamais sur les photos.
 distance-bands-edges = La zone moyenne commence à { $inner } m, la lointaine à { $outer } m.

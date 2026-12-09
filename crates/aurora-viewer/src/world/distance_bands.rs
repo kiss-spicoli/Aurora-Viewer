@@ -50,6 +50,11 @@ pub struct DistanceBands {
     pub mid_tint: [f32; 3],
     pub far_exposure: f32,
     pub far_tint: [f32; 3],
+    /// The water's own brightness in stops, over the bands: the whole water,
+    /// what shows through it included.
+    pub water_near_exposure: f32,
+    pub water_mid_exposure: f32,
+    pub water_far_exposure: f32,
 }
 
 impl Default for DistanceBands {
@@ -64,6 +69,9 @@ impl Default for DistanceBands {
             mid_tint: [1.0; 3],
             far_exposure: 0.0,
             far_tint: [1.0; 3],
+            water_near_exposure: 0.0,
+            water_mid_exposure: 0.0,
+            water_far_exposure: 0.0,
         }
     }
 }
@@ -113,6 +121,11 @@ impl DistanceBands {
             outer,
             mid_gain: gain(self.mid_exposure, self.mid_tint),
             far_gain: gain(self.far_exposure, self.far_tint),
+            water_gain: Vec3::new(
+                gain(self.water_near_exposure, [1.0; 3]).x,
+                gain(self.water_mid_exposure, [1.0; 3]).x,
+                gain(self.water_far_exposure, [1.0; 3]).x,
+            ),
             show: self.show,
         })
     }
@@ -177,7 +190,23 @@ mod tests {
         assert!(bands.frame(256.0).is_none());
         bands.enabled = true;
         let frame = bands.frame(256.0).expect("on");
-        assert_eq!((frame.mid_gain, frame.far_gain), (Vec3::ONE, Vec3::ONE));
+        assert_eq!(
+            (frame.mid_gain, frame.far_gain, frame.water_gain),
+            (Vec3::ONE, Vec3::ONE, Vec3::ONE)
+        );
+    }
+
+    #[test]
+    fn the_water_has_its_own_brightness_by_band() {
+        let bands = DistanceBands {
+            enabled: true,
+            water_near_exposure: -2.0,
+            water_mid_exposure: -1.0,
+            water_far_exposure: 1.0,
+            ..DistanceBands::default()
+        };
+        let water = bands.frame(256.0).expect("on").water_gain;
+        assert!(close(water.x, 0.25) && close(water.y, 0.5) && close(water.z, 2.0), "{water}");
     }
 
     #[test]

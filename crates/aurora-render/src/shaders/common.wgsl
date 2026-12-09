@@ -246,6 +246,7 @@ struct Frame {
     band_edges: vec4<f32>,
     band_mid: vec4<f32>,        // rgb the Mid band's gain, w: 0 off, 1 on, 2 its colours shown
     band_far: vec4<f32>,        // rgb the Far band's gain (the sky's too)
+    band_water: vec4<f32>,      // the water's own brightness in Near, Mid, Far
 };
 
 // How fast what falls falls, and how far flakes swing (1: as before).
@@ -868,6 +869,21 @@ fn band_gain(world_pos: vec3<f32>) -> vec3<f32> {
 fn band_split(col: vec3<f32>, lamps: vec3<f32>, gain: vec3<f32>) -> vec3<f32> {
     if (!bands_on()) { return col; }
     return (col - lamps) * gain + lamps;
+}
+
+// The water's own brightness at its surface, over the bands: the whole water,
+// what shows through it included (waterF.glsl's ks_band_water_gain).
+fn band_water_gain(world_pos: vec3<f32>) -> f32 {
+    if (!bands_on()) { return 1.0; }
+    let w = band_weights(world_pos);
+    return mix(mix(frame.band_water.x, frame.band_water.y, w.x), frame.band_water.z, w.y);
+}
+
+// Show bands: water marks itself in a colour of its own, the bands' colours
+// over it (linear of waterF.glsl's 0.1, 0.9, 0.5).
+fn band_water_show(col: vec3<f32>, world_pos: vec3<f32>) -> vec3<f32> {
+    if (frame.band_mid.w < 1.5) { return col; }
+    return band_show(mix(col, vec3<f32>(0.01, 0.79, 0.21), 0.5), world_pos);
 }
 
 // The Show bands colours (Mid amber, Far blue, Near clear).

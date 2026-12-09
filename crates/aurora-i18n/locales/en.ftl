@@ -17411,9 +17411,14 @@ toolbar-item-loading = Its folder of the inventory is not loaded yet.
 
 toolbar-command-distance-bands = Distance Bands
 distance-bands-title = Distance Bands
+distance-bands-water = Water brightness
+distance-bands-water-help = In stops, on top of the band: -1 is half as bright. The whole water, what shows through it included. Not the underwater view.
+distance-bands-water-near = Near
+distance-bands-water-mid = Mid
+distance-bands-water-far = Far
 distance-bands-about = Light by distance from the camera: sun, moon, ambient light, sky, haze and glowing or full-bright surfaces. Prim lights, worn lights and My Lights are not changed. Only you see it.
 distance-bands-on = Distance bands on
-distance-bands-on-help = Changes brightness and tint by distance from the camera. Holds auto-exposure while on. Water, clouds, particles and weather do not follow yet.
+distance-bands-on-help = Changes brightness and tint by distance from the camera. Holds auto-exposure while on. Clouds, particles and weather do not follow yet.
 distance-bands-show = Show bands
 distance-bands-show-help = Colors the bands on screen: Mid amber, Far blue. Near stays clear. Never appears in snapshots.
 distance-bands-edges = Mid starts at { $inner } m, Far at { $outer } m.

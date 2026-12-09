@@ -40,7 +40,7 @@ pub fn show(ctx: &egui::Context, p: &Palette, bands: &mut DistanceBands, open: &
     let before = *bands;
     let screen = ctx.content_rect();
     let pos = egui::Pos2::new((screen.width() - 380.0 - 24.0).max(0.0), 90.0);
-    let mut floater = Floater::new(WINDOW, aurora_i18n::tr!("distance-bands-title"), pos, Vec2::new(380.0, 480.0));
+    let mut floater = Floater::new(WINDOW, aurora_i18n::tr!("distance-bands-title"), pos, Vec2::new(380.0, 600.0));
     floater.min_size = Vec2::new(340.0, 260.0);
     floater.show(ctx, p, open, |ui| {
         egui::ScrollArea::vertical()
@@ -106,6 +106,16 @@ fn body(ui: &mut egui::Ui, p: &Palette, bands: &mut DistanceBands, draw_distance
             });
             slider(ui, p, aurora_i18n::tr!("distance-bands-brightness"), exposure, EXPOSURE_RANGE)
                 .on_hover_text(aurora_i18n::tr!("distance-bands-brightness-help"));
+        }
+        widgets::divider(ui, p);
+        ui.label(aurora_i18n::tr!("distance-bands-water"))
+            .on_hover_text(aurora_i18n::tr!("distance-bands-water-help"));
+        for (label, exposure) in [
+            (aurora_i18n::tr!("distance-bands-water-near"), &mut bands.water_near_exposure),
+            (aurora_i18n::tr!("distance-bands-water-mid"), &mut bands.water_mid_exposure),
+            (aurora_i18n::tr!("distance-bands-water-far"), &mut bands.water_far_exposure),
+        ] {
+            slider(ui, p, label, exposure, EXPOSURE_RANGE).on_hover_text(aurora_i18n::tr!("distance-bands-water-help"));
         }
     });
 }

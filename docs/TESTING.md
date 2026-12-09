@@ -5637,7 +5637,8 @@ both open states and the selection count. Capture at frame 620.
   edges, Mid +0.5 stops and warm, Far -2 stops and blue, the sky with it;
   `show` also colours Mid amber and Far blue, `window` opens the Distance
   Bands window at frame 300. Nothing is saved. With
-  `AURORA_DEMO_MY_LIGHTS` its lights keep their brightness. Water, clouds,
+  `AURORA_DEMO_MY_LIGHTS` its lights keep their brightness. The water
+  surface follows (its own brightness by band stays at 0). Clouds,
   particles and weather do not follow the bands yet. The exposure is held, so
   compare with a launch without the variable.
 - **`AURORA_DEMO_MY_LIGHTS_WINDOW=1|edit|edit-minimized`**: with `AURORA_DEMO_MY_LIGHTS`, the

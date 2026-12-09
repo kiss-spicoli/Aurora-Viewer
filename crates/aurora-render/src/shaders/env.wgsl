@@ -1612,12 +1612,15 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
         ref_pos = frame.camera_pos.xyz + view_vec * refr_dist;
     }
     var fb = textureSampleLevel(scene_tex, lin_clamp, distort2, 0.0).rgb;
+    // Distance bands (waterF.glsl): the surface's own light takes the band at
+    // the surface. What shows through is the scene's copy, banded already.
+    let band = band_gain(in.world_pos);
     // Fog of the water volume between the surface and the refracted point.
     if (water_fx_on(256u)) {
         let source_fog=water_source_fog(ref_pos);
         fb=max(fb-source_fog.color,vec3<f32>(0.0))/max(source_fog.transmission,vec3<f32>(0.05));
         let volume=water_fog_segment(ref_pos-in.world_pos,frame.water_normal.w,0.0,max(in.level-ref_pos.z,0.0));
-        fb=fb*volume.transmission+volume.color;
+        fb=fb*volume.transmission+volume.color*band;
     } else if (d1 <= 0.0) {
         // Legacy fog: what lies under the water holds its own already, each
         // layer by its own depth (water_fogs_source; waterF.glsl adds none
@@ -1625,7 +1628,7 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
         // surface (the void, the sky under the horizon) does the water take
         // its fog here, to its far end.
         let wf = water_fog_view(ref_pos - frame.camera_pos.xyz, frame.water_fog.w);
-        fb = fb * wf.transmission + wf.color;
+        fb = fb * wf.transmission + wf.color * band;
     }
 
     // reflection: planar texture, screen-space rays, or the sky
@@ -1659,11 +1662,16 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
                 radiance = s.rgb;
             }
         }
+        // the sky and the probes are neutral; a screen-space hit below is the
+        // scene's copy, banded already
+        radiance *= band;
         if (frame_misc().y > 0.5) {
             let hit = ssr_trace(in.world_pos + vec3<f32>(0.0, 0.0, 0.02), r, select(40,16 + i32(water_fx.counts.w) * 12,water_fx.counts.z!=0u));
             radiance = mix(radiance, hit.rgb, hit.a);
         }
     }
+    // the planar reflection is drawn without bands
+    if (frame_misc().z > 0.5) { radiance *= band; }
     // a downpour's rough surface takes the colour and contrast out of the
     // reflection
     radiance = rain_dull(radiance, rain.z * 0.3);
@@ -1702,7 +1710,7 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
     if (foam > 0.0 || max(glint_lit.r, max(glint_lit.g, glint_lit.b)) > WATER_GLINT_FLOOR) {
         shadow = shadow_lift(shadow_factor(in.world_pos, vec3<f32>(0.0, 0.0, 1.0), dist));
     }
-    let punctual = glint_lit * shadow;
+    let punctual = glint_lit * shadow * band;
 
     var reflectance = min(1.0,df2.x);
     var glint = punctual;
@@ -1723,7 +1731,7 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
             let peak=max(lit.r,max(lit.g,lit.b));
             foam_light=lit/max(1.0,peak/1.15);
         }
-        color=mix(color,max(foam_light,vec3<f32>(0.0)),foam*0.9);
+        color=mix(color,max(foam_light,vec3<f32>(0.0))*band,foam*0.9);
     }
     color = rain_dull(color, rain.w);
     // waterF.glsl: frag_color = min(vec4(1), max(color, vec4(0))). The
@@ -1745,7 +1753,12 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
         // it (hazeF.glsl's blend uses atten.r, ll_haze the whole atten:
         // TASKS.md), with calcAtmosphericVars in hazeF's eye space
         // (ll_atmos_eye): in world space its glow put a second sun on the sea.
-        color = ll_haze(color, ll_atmos_eye(in.world_pos - frame.camera_pos.xyz));
+        let haze = ll_atmos_eye(in.world_pos - frame.camera_pos.xyz);
+        // the haze's own light takes the band, as over the land (hazeF.glsl)
+        let air = max(ll_haze(vec3<f32>(0.0), haze), vec3<f32>(0.0));
+        color = ll_haze(color, haze) + (band - vec3<f32>(1.0)) * air;
+        // the water's own brightness, then Show bands: not the underwater view
+        color = band_water_show(color * band_water_gain(in.world_pos), in.world_pos);
         // the weather's fog over the surface, once: what is seen through it
         // took the water's fog alone (apply_fog)
         color = weather_fog(color, in.world_pos);
