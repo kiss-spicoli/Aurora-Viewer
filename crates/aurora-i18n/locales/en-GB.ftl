@@ -905,3 +905,5 @@ ui-options-plates-friend-tint = Colour friends’ plate backgrounds
 ui-options-spelling-extra-hint = Words in these dictionaries are also recognised as correctly spelled.
 director-shot-ccw = Anticlockwise
 keybinds-orbit-counterclockwise = Orbit anticlockwise
+distance-bands-show-help = Colours the bands on screen: Mid amber, Far blue. Near stays clear. Never appears in snapshots.
+distance-bands-tint-help = Tint of the band. White leaves the colour alone.

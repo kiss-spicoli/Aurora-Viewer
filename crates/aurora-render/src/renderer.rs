@@ -20,6 +20,9 @@
 //   newview/app_settings/shaders/class3/environment/waterF.glsl
 //     Copyright (C) 2007-2024, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   (KStorm viewer) newview/ksbands.cpp
+//     written by Kissmy Spicoli (KStorm); no copyright line
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -361,6 +364,13 @@ struct FrameU {
     /// texel offset to the map before, z the factor its depths are scaled
     /// by; w unused.
     snow_trail_carry: [f32; 4],
+    /// Distance bands (`DistanceBands::uniform`), the main view only: zero in
+    /// every other pass, so no reflection, probe nor impostor picture bakes
+    /// them in.
+    band_edges: [f32; 4],
+    band_mid: [f32; 4],
+    band_far: [f32; 4],
+    band_water: [f32; 4],
 }
 
 /// Must match `ShadowParams` in object.wgsl.
@@ -419,6 +429,11 @@ fn dither_step(format: wgpu::TextureFormat) -> f32 {
 
 /// Where `PostU::auto_exposure` sits in the post uniforms.
 const POST_AUTO_EXPOSURE_OFFSET: u64 = std::mem::offset_of!(PostU, auto_exposure) as u64;
+
+/// Frames the automatic exposure meters before the distance bands may hold
+/// it, so a session that starts with them on does not hold an exposure that
+/// was never measured (KStorm's METER_FRAMES, indra/newview/ksbands.cpp).
+const BANDS_METER_FRAMES: u32 = 120;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -2995,6 +3010,8 @@ pub(crate) struct Backend {
     /// The last frame's projection and view, without the jitter, for the
     /// motion vectors.
     prev_motion_view: Option<(Mat4, Mat4)>,
+    /// Frames drawn, up to `BANDS_METER_FRAMES`.
+    bands_metered: u32,
     frame_index: u64,
     /// Texture animation clock (tex_anim.rs) and its value for this frame.
     anim_clock: crate::tex_anim::AnimClock,
@@ -7009,6 +7026,7 @@ impl Backend {
             taa_jitter: glam::Vec2::ZERO,
             prev_view_proj: None,
             prev_motion_view: None,
+            bands_metered: 0,
             frame_index: 0,
             anim_clock,
             anim_now: [0; 4],
@@ -14372,6 +14390,11 @@ impl Backend {
         }
         let mut main = self.frame_uniforms(fu, fu.view, Some(fu.camera_pos), &cascades, &splits);
         main.cam_up[3] = camera_water_level;
+        if let Some(bands) = &f.bands {
+            // the bands' colours are never part of a photo
+            let show = snapshot.is_none() && !f.photo_job;
+            [main.band_edges, main.band_mid, main.band_far, main.band_water] = bands.uniform(show);
+        }
         if self.fog_volume_now {
             main.fog_look[2][3] = crate::fog::MODE_VOLUME;
             // the fog's flow grid, for the surfaces in closed rooms
@@ -19177,6 +19200,11 @@ impl Backend {
         // ---- automatic exposure, from the resolved scene and the glow of
         // the last frame, into the post uniforms the glow, the bloom and the
         // tone mapping read
+        // Distance bands change the light it meters, and it would undo them
+        // over the whole picture, local lights included: held while they are
+        // on, once it has had some frames to measure the scene.
+        self.bands_metered = (self.bands_metered + 1).min(BANDS_METER_FRAMES);
+        let bands_hold = f.bands.is_some() && self.bands_metered >= BANDS_METER_FRAMES;
         self.exposure.encode(
             &self.queue,
             &mut encoder,
@@ -19188,7 +19216,7 @@ impl Backend {
                 // (a cut-out photo's empty background would raise it: the
                 // subject keeps the exposure the whole scene gave it;
                 // without HDR there is none to keep)
-                hold: (snapshot.is_some() || f.exposure_lock || f.cutout) && self.settings.hdr,
+                hold: (snapshot.is_some() || f.exposure_lock || f.cutout || bands_hold) && self.settings.hdr,
                 glow: self.glow_drawn,
             },
             &self.post_buffer,
