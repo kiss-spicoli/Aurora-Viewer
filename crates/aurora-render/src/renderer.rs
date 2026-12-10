@@ -1146,6 +1146,16 @@ fn halton(i: u64, base: u64) -> f32 {
     r - 0.5
 }
 
+/// The sub-pixel offset of phase `i` of the TAA's jitter (pixels, x and y
+/// up). A photo's tile has none: each tile is one frame whose history was
+/// reset, drawn with whatever phase its frame fell on, so the tiles of one
+/// photo differed in their sharpness and were shifted from each other by up
+/// to a pixel at the seams. Unjittered, every tile samples the same pixel
+/// centres; the photo quality's supersampling smooths its edges instead.
+fn taa_phase(i: u64, photo_tile: bool) -> (f32, f32) {
+    if photo_tile { (0.0, 0.0) } else { (halton(i, 2), halton(i, 3)) }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum RenderError {
     #[error("no compatible Vulkan adapter found: {0}")]
@@ -14221,12 +14231,13 @@ impl Backend {
             let rr_on = taa.dlss.as_ref().is_some_and(|(dlss, _)| dlss.rr_on());
             let period = if rr_on { period.max(32) } else { period };
             let i = (self.frame_index % period) + 1;
-            self.taa_jitter = glam::Vec2::new(halton(i, 2), -halton(i, 3));
-            let jx = halton(i, 2) * 2.0 / world_size.0 as f32;
-            let jy = halton(i, 3) * 2.0 / world_size.1 as f32;
+            let (hx, hy) = taa_phase(i, f.photo_tile != Mat4::IDENTITY);
+            self.taa_jitter = glam::Vec2::new(hx, -hy);
+            let jx = hx * 2.0 / world_size.0 as f32;
+            let jy = hy * 2.0 / world_size.1 as f32;
             depth_jitter = glam::Vec2::new(
-                halton(i, 2) * self.config.width as f32 / world_size.0 as f32,
-                -halton(i, 3) * self.config.height as f32 / world_size.1 as f32,
+                hx * self.config.width as f32 / world_size.0 as f32,
+                -hy * self.config.height as f32 / world_size.1 as f32,
             );
             clip_jitter = glam::Vec2::new(jx, jy);
             let mut j = f.clone();
@@ -20873,6 +20884,16 @@ fn reflex_alone_logs(before: Option<u64>, now: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_tiles_of_a_photo_share_one_unjittered_phase() {
+        // the window's frames move through the sequence
+        let phases: Vec<_> = (1..=16).map(|i| taa_phase(i, false)).collect();
+        assert!(phases.windows(2).all(|p| p[0] != p[1]));
+        assert!(phases.iter().all(|&(x, y)| x.abs() <= 0.5 && y.abs() <= 0.5));
+        // a photo's tiles, whatever frame draws them, sample the pixel centres
+        assert!((1..=64).all(|i| taa_phase(i, true) == (0.0, 0.0)));
+    }
 
     /// post.wgsl `post_noise`.
     fn post_noise(x: f32, y: f32) -> f32 {
