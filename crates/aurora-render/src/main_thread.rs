@@ -395,6 +395,10 @@ pub struct Renderer {
     /// The answer to the last photo: its image (width, height, RGBA8), or
     /// None when it could not be drawn.
     pub snapshot: Option<Option<(u32, u32, Vec<u8>)>>,
+    /// The last photo's frame went without an extra the video memory
+    /// refused (`FrameResult::went_without`): when the extras may be tried
+    /// again. Set with `snapshot`.
+    pub snapshot_went_without: Option<Instant>,
     /// The panorama to project from the six faces the cube holds, with the
     /// next frame (equirect.rs); it comes in `equirect` a few frames later.
     pub equirect_request: Option<Box<crate::EquirectJob>>,
@@ -979,6 +983,7 @@ impl Renderer {
             films_answered: 0,
             snapshot_request: None,
             snapshot: None,
+            snapshot_went_without: None,
             equirect_request: None,
             equirect: None,
             snapshot_sent: false,
@@ -1695,6 +1700,7 @@ impl Renderer {
             self.snapshot_request = None;
             self.snapshot_sent = false;
             self.snapshot = Some(r.captured);
+            self.snapshot_went_without = r.went_without;
         } else if let Some(c) = r.captured {
             self.captured = Some(c);
             self.capture_request = false;
@@ -1910,6 +1916,7 @@ impl Renderer {
             self.fail_picks();
             if self.snapshot_request.take().is_some() {
                 self.snapshot = Some(None);
+                self.snapshot_went_without = None;
             }
             self.snapshot_sent = false;
             self.snapshot_dropped = false;

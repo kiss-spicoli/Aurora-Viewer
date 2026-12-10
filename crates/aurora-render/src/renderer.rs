@@ -4550,6 +4550,11 @@ impl Backend {
         let changed = if look.tier == FogTier::Height {
             fog.release_targets()
         } else if !self.oom.extras_ready(Instant::now()) {
+            // (a volume of another quality is still drawn; none is gone
+            // without)
+            if fog.volume().is_none() {
+                self.oom.went_without();
+            }
             false
         } else {
             let (made, refused) = crate::gpu_alloc::scoped(&self.device, || fog.ensure_targets(&self.device, look.quality));
@@ -4596,7 +4601,7 @@ impl Backend {
         // the pipelines first, made by a thread: no lights until they are
         // there (again after a refusal, once the memory allows)
         let mut pipelines = None;
-        if !had && self.oom.extras_ready(Instant::now()) {
+        if !had && self.oom.extra_due(Instant::now()) {
             use std::sync::mpsc::TryRecvError;
             let making = self
                 .aurora_making
@@ -4938,7 +4943,7 @@ fn extra<T>(
     what: &str,
     make: impl FnOnce(&wgpu::Device) -> T,
 ) -> Option<T> {
-    if !oom.extras_ready(Instant::now()) {
+    if !oom.extra_due(Instant::now()) {
         return None;
     }
     let (made, refused) = crate::gpu_alloc::scoped(device, || make(device));
@@ -4968,7 +4973,7 @@ fn cloud_targets(
     if clouds.has_targets(size, still) {
         return true;
     }
-    if !oom.extras_ready(Instant::now()) {
+    if !oom.extra_due(Instant::now()) {
         return false;
     }
     let (_, refused) = crate::gpu_alloc::scoped(device, || clouds.ensure_targets(device, size, still));
@@ -5001,7 +5006,7 @@ fn motion_blur_targets(
     if b.has_targets(size) {
         return true;
     }
-    if !oom.extras_ready(Instant::now()) {
+    if !oom.extra_due(Instant::now()) {
         return false;
     }
     let (_, refused) = crate::gpu_alloc::scoped(device, || b.ensure_targets(device, size, HDR_FORMAT, post));
@@ -5028,7 +5033,7 @@ fn shutter_target(
     if a.has_target(size) {
         return true;
     }
-    if !oom.extras_ready(Instant::now()) {
+    if !oom.extra_due(Instant::now()) {
         return false;
     }
     let (_, refused) = crate::gpu_alloc::scoped(device, || a.ensure_target(device, size));
@@ -5053,7 +5058,7 @@ fn dof_targets(
     if d.has_targets(size) {
         return true;
     }
-    if !oom.extras_ready(Instant::now()) {
+    if !oom.extra_due(Instant::now()) {
         return false;
     }
     let (_, refused) = crate::gpu_alloc::scoped(device, || d.ensure_targets(device, size, HDR_FORMAT, post));
@@ -5079,7 +5084,7 @@ fn shafts_targets(
     if s.has_targets(size) {
         return true;
     }
-    if !oom.extras_ready(Instant::now()) {
+    if !oom.extra_due(Instant::now()) {
         return false;
     }
     let (_, refused) = crate::gpu_alloc::scoped(device, || s.ensure_targets(device, size, HDR_FORMAT, post));
@@ -12638,6 +12643,8 @@ impl Backend {
             self.lost.poll(&self.device);
         }
         let films = self.film_reads.answers();
+        // (taken every frame: it says this frame's extras only)
+        let went_without = self.oom.take_went_without(Instant::now());
         FrameResult {
             index,
             stats,
@@ -12648,6 +12655,7 @@ impl Backend {
             cull: self.cull.last,
             captured,
             snapshot,
+            went_without,
             equirect: None,
             histogram: self.histogram.take(),
             thumbnails: self.thumbnails.take(),
@@ -19418,7 +19426,7 @@ impl Backend {
             let looks = self.looks.get_or_insert_with(|| crate::looks::Looks::new(&self.device));
             if !looks.needs_targets(format, post_size) {
                 looks.prepare(&self.device, format, post_size);
-            } else if self.oom.extras_ready(Instant::now()) {
+            } else if self.oom.extra_due(Instant::now()) {
                 let device = &self.device;
                 let (_, refused) = crate::gpu_alloc::scoped(device, || looks.prepare(device, format, post_size));
                 if first_use(&mut self.oom, "photo look", false, refused && !self.lost.get()) {

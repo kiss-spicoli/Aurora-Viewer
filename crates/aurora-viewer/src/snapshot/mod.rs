@@ -571,10 +571,21 @@ pub fn pass_bytes_per_pixel(measured: Option<f32>, samples: u32) -> u64 {
     targets + PASS_OUTPUT_BYTES
 }
 
-/// A pass read back black in every pixel (RGBA, alpha left out): what a
-/// pass the driver ended returns. A lit scene never is.
+/// The brightest channel a pixel of a blank pass may have: a look's grain
+/// or dither over a black pass lifts some pixels a step or two.
+const BLANK_LEVEL: u8 = 2;
+
+/// The share of a blank pass's pixels, in thousandths, that may be lighter
+/// than [`BLANK_LEVEL`] (the sparkle of a grain over black).
+const BLANK_LIT_PER_MILLE: usize = 1;
+
+/// A pass read back black (RGBA, alpha left out): what a pass the driver
+/// ended returns, with a look's grain or dither on it at most. A lit scene
+/// never is.
 pub fn blank(rgba: &[u8]) -> bool {
-    rgba.as_chunks::<4>().0.iter().all(|p| p[..3] == [0, 0, 0])
+    let pixels = rgba.as_chunks::<4>().0;
+    let lit = pixels.iter().filter(|p| p[..3].iter().any(|&c| c > BLANK_LEVEL)).count();
+    lit * 1000 <= pixels.len() * BLANK_LIT_PER_MILLE
 }
 
 /// The GPU time a photo pass is planned to take (ms). A driver ends a job
@@ -853,6 +864,94 @@ impl Hold {
                 Some(first)
             }
         }
+    }
+}
+
+/// The longest a part drawn without an extra waits for the extras' next
+/// try before it is drawn again: the video memory's waits grow to a minute,
+/// and the world is held still meanwhile (`Hold`).
+pub const PART_EXTRA_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The longest a whole photo's parts wait for the extras together: past
+/// it, a part drawn without one is kept at once (said in the log), not
+/// held for every part of a photo drawn while the memory stays full.
+pub const PHOTO_EXTRA_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Whether a photo's part just drawn is kept (`PartCheck::check`): the
+/// parts of one photo must look alike, but a part can come back black (a
+/// GPU reset under it) or drawn without an extra the video memory refused
+/// (its look, its clouds, its depth of field…), while the others have it.
+/// Such a part is drawn once more, at the same size; what it shows the
+/// second time is kept.
+#[derive(Debug, Default)]
+pub struct PartCheck {
+    /// The current part is drawn a second time.
+    again: bool,
+    /// The second drawing waits until then (the extras' next try).
+    not_before: Option<std::time::Instant>,
+    /// The waits of the photo's parts so far ([`PHOTO_EXTRA_WAIT`]).
+    waited: std::time::Duration,
+}
+
+/// The outcome of [`PartCheck::check`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PartVerdict {
+    /// Kept: it is like the others.
+    Keep,
+    /// Drawn again first, once the extras may be tried
+    /// ([`PartCheck::due`]).
+    Again,
+    /// Black a second time: the photo's own black (a dark corner, a look's
+    /// bars), kept.
+    KeepBlack,
+    /// Drawn without an extra a second time: kept, said in the log.
+    KeepWithout,
+}
+
+impl PartCheck {
+    /// A part drawn at `now`: `black` when it read back black in a photo of
+    /// several parts (a single pass no larger than the window's frame is
+    /// the photo's own black, as `GpuCost::failed` says), `without` when its
+    /// frame went without an extra, with the extras' next try.
+    pub fn check(&mut self, now: std::time::Instant, black: bool, without: Option<std::time::Instant>) -> PartVerdict {
+        if !black && without.is_none() {
+            return PartVerdict::Keep;
+        }
+        if self.again {
+            return if black { PartVerdict::KeepBlack } else { PartVerdict::KeepWithout };
+        }
+        // (a black part is drawn again with the next frame; one without
+        // an extra once the extras are tried again, or after the longest
+        // wait)
+        let wait = if black {
+            None
+        } else {
+            without.map(|due| due.min(now + PART_EXTRA_WAIT)).filter(|&due| due > now)
+        };
+        let wait_for = wait.map_or(std::time::Duration::ZERO, |due| due - now);
+        if !black && self.waited + wait_for > PHOTO_EXTRA_WAIT {
+            return PartVerdict::KeepWithout;
+        }
+        self.waited += wait_for;
+        self.again = true;
+        self.not_before = wait;
+        PartVerdict::Again
+    }
+
+    /// The next part, or the photo drawn again from its first: a part of
+    /// its own (the photo's waits so far are kept).
+    pub fn next_part(&mut self) {
+        self.again = false;
+        self.not_before = None;
+    }
+
+    /// Whether the current part may be asked at `now`.
+    pub fn due(&mut self, now: std::time::Instant) -> bool {
+        if self.not_before.is_some_and(|due| now < due) {
+            return false;
+        }
+        self.not_before = None;
+        true
     }
 }
 

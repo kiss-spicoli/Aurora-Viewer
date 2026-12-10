@@ -854,7 +854,81 @@ fn a_pass_the_driver_ended_reads_back_blank() {
     assert!(blank(&[0, 0, 0, 255, 0, 0, 0, 255]));
     assert!(blank(&[0; 16]));
     // one pixel of light is a photo
-    assert!(!blank(&[0, 0, 0, 255, 0, 0, 1, 255]));
+    assert!(!blank(&[0, 0, 0, 255, 0, 0, 40, 255]));
+    // a look's dither or grain over black is still a black pass: a step or
+    // two everywhere, a lighter speck in a thousand pixels
+    assert!(blank(&[1, 2, 1, 255].repeat(500)));
+    let mut grain = [0, 0, 0, 255].repeat(1000);
+    grain[..4].copy_from_slice(&[60, 60, 60, 255]);
+    assert!(blank(&grain));
+    // more than that is a dark photo, not a black pass
+    grain[4..8].copy_from_slice(&[60, 60, 60, 255]);
+    assert!(!blank(&grain));
+}
+
+#[test]
+fn a_black_part_is_drawn_once_more_at_once_then_kept() {
+    let t0 = std::time::Instant::now();
+    let mut c = PartCheck::default();
+    assert_eq!(c.check(t0, false, None), PartVerdict::Keep);
+    // black: drawn again with the next frame, not waited for
+    assert_eq!(c.check(t0, true, None), PartVerdict::Again);
+    assert!(c.due(t0));
+    // black again: the photo's own black
+    assert_eq!(c.check(t0, true, None), PartVerdict::KeepBlack);
+    // the next part has its own second chance
+    c.next_part();
+    assert_eq!(c.check(t0, true, None), PartVerdict::Again);
+    assert_eq!(c.check(t0, false, None), PartVerdict::Keep);
+}
+
+#[test]
+fn a_part_drawn_without_an_extra_waits_for_the_extras_then_is_kept() {
+    let t0 = std::time::Instant::now();
+    let ms = |ms: u64| t0 + std::time::Duration::from_millis(ms);
+    let mut c = PartCheck::default();
+    // the extras are tried again in 2 s: drawn again then
+    assert_eq!(c.check(t0, false, Some(ms(2000))), PartVerdict::Again);
+    assert!(!c.due(ms(1999)));
+    assert!(c.due(ms(2000)));
+    assert!(c.due(ms(2001)), "asked once due, not waited again");
+    // without it again: kept (the log says so)
+    assert_eq!(c.check(ms(2100), false, Some(ms(6000))), PartVerdict::KeepWithout);
+    // a wait of a minute is cut to the longest a part waits
+    c.next_part();
+    assert_eq!(c.check(t0, false, Some(ms(64_000))), PartVerdict::Again);
+    assert!(!c.due(t0 + PART_EXTRA_WAIT - std::time::Duration::from_millis(1)));
+    assert!(c.due(t0 + PART_EXTRA_WAIT));
+    // drawn with it the second time: kept
+    assert_eq!(c.check(t0 + PART_EXTRA_WAIT, false, None), PartVerdict::Keep);
+    // an extra due already: drawn again with the next frame
+    c.next_part();
+    assert_eq!(c.check(ms(500), false, Some(ms(100))), PartVerdict::Again);
+    assert!(c.due(ms(500)));
+}
+
+#[test]
+fn the_parts_of_a_photo_wait_for_the_extras_a_while_in_all() {
+    let t0 = std::time::Instant::now();
+    let s = std::time::Duration::from_secs;
+    let mut c = PartCheck::default();
+    // three parts wait their 10 s: the photo's 30 s
+    for part in 0..3 {
+        let now = t0 + s(20 * part);
+        c.next_part();
+        assert_eq!(c.check(now, false, Some(now + s(60))), PartVerdict::Again);
+        assert_eq!(c.check(now + s(10), false, None), PartVerdict::Keep);
+    }
+    // the next one is kept as it came, without waiting
+    c.next_part();
+    assert_eq!(c.check(t0 + s(100), false, Some(t0 + s(160))), PartVerdict::KeepWithout);
+    // the extras due already: drawn again at once, no wait spent
+    c.next_part();
+    assert_eq!(c.check(t0 + s(101), false, Some(t0 + s(100))), PartVerdict::Again);
+    assert!(c.due(t0 + s(101)));
+    // a black part is drawn again whatever the waits
+    c.next_part();
+    assert_eq!(c.check(t0 + s(102), true, None), PartVerdict::Again);
 }
 
 #[test]
