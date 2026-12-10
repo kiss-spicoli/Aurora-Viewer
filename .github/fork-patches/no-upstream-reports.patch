@@ -1,0 +1,156 @@
+From 563f84d7aa750cc2f7f182a1af0c917678ba3916 Mon Sep 17 00:00:00 2001
+From: kiss-spicoli <181916263+kiss-spicoli@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 14:28:45 -0500
+Subject: [PATCH] Fork test build: keep crash reports on the PC and hide Report
+ a bug
+
+Fork-only (testers branch, never proposed upstream): testers of this
+fork must not file issues on the Aurora project.
+
+(cherry picked from commit 421d34ed6ece44df7ca33a574a48064272f9e5ee)
+---
+ crates/aurora-viewer/src/app.rs             | 15 ++++++++----
+ crates/aurora-viewer/src/crash/window.rs    | 14 +++++++----
+ crates/aurora-viewer/src/links.rs           |  6 +++++
+ crates/aurora-viewer/src/ui/bars.rs         |  2 +-
+ crates/aurora-viewer/src/ui/login/chrome.rs | 27 ++++++++++++---------
+ 5 files changed, 41 insertions(+), 23 deletions(-)
+
+diff --git a/crates/aurora-viewer/src/app.rs b/crates/aurora-viewer/src/app.rs
+index 58df7c277..423c2776b 100644
+--- a/crates/aurora-viewer/src/app.rs
++++ b/crates/aurora-viewer/src/app.rs
+@@ -18201,6 +18201,10 @@ impl App {
+     /// template chooser in the browser, in place of the built-in form
+     /// (disabled, see main.rs).
+     fn open_issue_chooser(&self) {
++        if crate::links::FORK_TEST_BUILD {
++            log::info!("bug report: disabled in this fork test build");
++            return;
++        }
+         log::info!("bug report: opening the GitHub issue chooser");
+         self.egui_ctx.open_url(egui::OpenUrl::new_tab(crate::links::NEW_ISSUE));
+     }
+@@ -20993,11 +20997,12 @@ impl App {
+                 }
+                 let status = ui::bars::StatusInfo {
+                     location_hidden: self.world.rlva.has("showloc"),
+-                    show_bug_report: if self.demo {
+-                        ui::bars::demo::get().bug.unwrap_or(self.settings.show_bug_report)
+-                    } else {
+-                        self.settings.show_bug_report
+-                    },
++                    show_bug_report: !crate::links::FORK_TEST_BUILD
++                        && if self.demo {
++                            ui::bars::demo::get().bug.unwrap_or(self.settings.show_bug_report)
++                        } else {
++                            self.settings.show_bug_report
++                        },
+                     show_huds: self.settings.show_huds,
+                     hud_zoom: self.world.hud_zoom,
+                     ban_lines: self.settings.maps.ban_lines,
+diff --git a/crates/aurora-viewer/src/crash/window.rs b/crates/aurora-viewer/src/crash/window.rs
+index 60ce95714..ab66086fc 100644
+--- a/crates/aurora-viewer/src/crash/window.rs
++++ b/crates/aurora-viewer/src/crash/window.rs
+@@ -143,6 +143,10 @@ impl Sending {
+                 }
+             }
+         }
++        // fork test build: the report stays on this PC (links::FORK_TEST_BUILD)
++        if crate::links::FORK_TEST_BUILD {
++            mode = CrashReports::Never;
++        }
+         Self {
+             mode,
+             github,
+@@ -745,13 +749,13 @@ mod tests {
+         ))
+         .unwrap();
+         let fresh = Sending::new(&dir, &record);
+-        assert_eq!((fresh.sent, fresh.preview), (None, true));
++        // the fork test build never offers to send (links::FORK_TEST_BUILD)
++        let fork = crate::links::FORK_TEST_BUILD;
++        assert_eq!((fresh.sent, fresh.preview), (None, !fork));
+         std::fs::write(dir.join("sent.txt"), "812").unwrap();
+         let sending = Sending::new(&dir, &record);
+-        assert_eq!(
+-            (sending.sent, sending.mode, sending.preview),
+-            (Some(812), CrashReports::Always, false)
+-        );
++        let mode = if fork { CrashReports::Never } else { CrashReports::Always };
++        assert_eq!((sending.sent, sending.mode, sending.preview), (Some(812), mode, false));
+         std::fs::remove_dir_all(dir).unwrap();
+     }
+ }
+diff --git a/crates/aurora-viewer/src/links.rs b/crates/aurora-viewer/src/links.rs
+index 8e6e25927..3f381452a 100644
+--- a/crates/aurora-viewer/src/links.rs
++++ b/crates/aurora-viewer/src/links.rs
+@@ -4,6 +4,12 @@
+ 
+ /// Source code repository (GitHub page).
+ pub const GITHUB: &str = "https://github.com/Aurora-Viewer/Aurora-Viewer";
++/// Fork test build (kiss-spicoli/Aurora-Viewer, `testers` branch only, never
++/// proposed upstream): testers of this fork must not file reports on the
++/// Aurora project. The crash window keeps its report on the PC and "Report a
++/// bug" is hidden (login screen, top bar, Help menu) and does nothing from a
++/// toolbar where it was placed.
++pub const FORK_TEST_BUILD: bool = true;
+ /// Issue template chooser, opened in the browser by "Report a bug" (login
+ /// screen, top bar, Help menu) and by the crash window.
+ pub const NEW_ISSUE: &str = "https://github.com/Aurora-Viewer/Aurora-Viewer/issues/new/choose";
+diff --git a/crates/aurora-viewer/src/ui/bars.rs b/crates/aurora-viewer/src/ui/bars.rs
+index 23de0e8cb..787bbaf6b 100644
+--- a/crates/aurora-viewer/src/ui/bars.rs
++++ b/crates/aurora-viewer/src/ui/bars.rs
+@@ -2032,7 +2032,7 @@ fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusIn
+         {
+             *action = BarAction::CheckUpdates;
+         }
+-        if menu::command(ui, p, "bug-title").item("bug-filled", aurora_i18n::tr!("bug-title")) {
++        if !crate::links::FORK_TEST_BUILD && menu::command(ui, p, "bug-title").item("bug-filled", aurora_i18n::tr!("bug-title")) {
+             *action = BarAction::ReportBug;
+         }
+         if menu::command(ui, p, "report-abuse-title").item("flag-filled", aurora_i18n::tr!("report-abuse-title")) {
+diff --git a/crates/aurora-viewer/src/ui/login/chrome.rs b/crates/aurora-viewer/src/ui/login/chrome.rs
+index 41b6b020c..7c1e57abb 100644
+--- a/crates/aurora-viewer/src/ui/login/chrome.rs
++++ b/crates/aurora-viewer/src/ui/login/chrome.rs
+@@ -125,18 +125,21 @@ pub fn footer(ctx: &Context, p: &Palette, icons: &Icons, info: &LoginInfo, sideb
+                 super::link_button(ui, p, "brand-discord-filled", "Discord", crate::links::DISCORD);
+                 super::link_button(ui, p, "brand-github-filled", "GitHub", crate::links::GITHUB);
+                 super::link_button(ui, p, "world-filled", aurora_i18n::tr!("ui-login-website"), crate::links::WEBSITE);
+-                let bug = widgets::action_button(
+-                    ui,
+-                    p,
+-                    "bug-filled",
+-                    aurora_i18n::tr!("bug-title"),
+-                    ActionKind::Caution,
+-                    Vec2::new(0.0, 30.0),
+-                );
+-                if bug.clicked() {
+-                    action = LoginAction::ReportBug;
+-                } else if bug.secondary_clicked() {
+-                    action = LoginAction::CopyVersion;
++                // hidden in the fork test build (links::FORK_TEST_BUILD)
++                if !crate::links::FORK_TEST_BUILD {
++                    let bug = widgets::action_button(
++                        ui,
++                        p,
++                        "bug-filled",
++                        aurora_i18n::tr!("bug-title"),
++                        ActionKind::Caution,
++                        Vec2::new(0.0, 30.0),
++                    );
++                    if bug.clicked() {
++                        action = LoginAction::ReportBug;
++                    } else if bug.secondary_clicked() {
++                        action = LoginAction::CopyVersion;
++                    }
+                 }
+                 if !sidebar_visible
+                     && widgets::action_button(
+-- 
+2.48.1.windows.1
+

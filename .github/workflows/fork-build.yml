@@ -1,4 +1,6 @@
 name: Fork build
+# names the ref, so that a script can find the run it started
+run-name: Fork build of ${{ inputs.ref }}
 
 # Test builds of this fork for outside testers. Started by hand from the
 # Actions tab and never by a push, a tag or a pull request. It lives on the
@@ -10,8 +12,15 @@ name: Fork build
 #   and the release page always come from main, so the branch needs neither.
 #   It carries the fork-only change that keeps crash reports on the tester's
 #   computer and hides Report a bug: this prototype has no support.
+# - Every build, of any ref, carries that change: nothing a fork build does
+#   files a report on the Aurora project. A ref without it (an upstream fix
+#   branch, kept clean for its own pull request) gets it from
+#   .github/fork-patches/no-upstream-reports.patch at build time, never in
+#   its history; a build where it cannot be applied fails.
 # - Without `release_tag` the packages stay as the run's artifacts, which
-#   only a signed-in GitHub user can download: that is the dry run.
+#   only a signed-in GitHub user can download: that is the dry run. They
+#   are kept one day (GitHub's minimum); cloud-build.ps1 deletes them as
+#   soon as it has downloaded and checked them.
 # - With `release_tag` (preview-2026.12.10…, never v1.2.3), a draft
 #   pre-release, a release preview, is made on the built commit. Its page lists
 #   what changed since the last published preview. Nothing is public until it
@@ -72,6 +81,32 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
+      # before hours of building: the guard must already be in the ref or
+      # apply to it
+      - &guard-checkout
+        name: Fork guard patch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: _fork
+          sparse-checkout: .github/fork-patches
+          persist-credentials: false
+      - &guard-apply
+        name: No reports to the Aurora project
+        shell: bash
+        # applied to the index (the repository's own line endings), then
+        # checked out, so that a Windows checkout's CRLF files take it too
+        run: |
+          patch=_fork/.github/fork-patches/no-upstream-reports.patch
+          if git apply --cached --reverse --check "$patch" 2>/dev/null; then
+            echo "The ref already carries the fork guard."
+          else
+            git apply --cached "$patch"
+            git diff --cached --name-only | xargs git checkout --
+            echo "Applied the fork guard: crash reports stay on the PC, no Report a bug."
+          fi
+          grep -q 'pub const FORK_TEST_BUILD: bool = true;' crates/aurora-viewer/src/links.rs
+          rm -rf _fork
       - name: Resolve
         id: resolve
         env:
@@ -109,6 +144,8 @@ jobs:
           ref: ${{ needs.source.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
+      - *guard-checkout
+      - *guard-apply
       - name: Upstream version tags
         run: git fetch --no-tags $env:UPSTREAM '+refs/tags/v*:refs/tags/v*'
       - name: Rust stable
@@ -138,7 +175,7 @@ jobs:
             ${{ env.ZIP }}.sha256
           if-no-files-found: error
           compression-level: 0
-          retention-days: 14
+          retention-days: 1
 
   # Ubuntu 24.04 (glibc 2.39), as upstream's release: current distributions
   # run it.
@@ -155,6 +192,8 @@ jobs:
           ref: ${{ needs.source.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
+      - *guard-checkout
+      - *guard-apply
       - name: Upstream version tags
         run: git fetch --no-tags "$UPSTREAM" '+refs/tags/v*:refs/tags/v*'
       - name: System libraries
@@ -189,7 +228,7 @@ jobs:
             ${{ env.ARCHIVE }}.sha256
           if-no-files-found: error
           compression-level: 0
-          retention-days: 14
+          retention-days: 1
 
   # Ad hoc signed, not notarized: macOS opens it only after "Open Anyway" in
   # System Settings › Privacy & Security.
@@ -207,6 +246,8 @@ jobs:
           ref: ${{ needs.source.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
+      - *guard-checkout
+      - *guard-apply
       - name: Upstream version tags
         run: git fetch --no-tags "$UPSTREAM" '+refs/tags/v*:refs/tags/v*'
       - name: Rust stable
@@ -243,7 +284,7 @@ jobs:
             ${{ env.ARCHIVE }}.sha256
           if-no-files-found: error
           compression-level: 0
-          retention-days: 14
+          retention-days: 1
 
   # The only job whose token can write. A draft pre-release with what was
   # built; it waits for every platform that was ticked, and a failed one
