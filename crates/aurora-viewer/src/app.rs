@@ -2670,7 +2670,7 @@ impl App {
             worldmap_ui: Default::default(),
             region_tracker_ui: Default::default(),
             my_lights_ui: Default::default(),
-            demo_bands: crate::world::distance_bands::DistanceBands::demo(&crate::world::distance_bands::demo_mode()),
+            demo_bands: crate::world::distance_bands::demo_bands(),
             map_tiles: ui::map_tiles::MapTiles::new(),
             far_terrain: None,
             far_limits: None,
