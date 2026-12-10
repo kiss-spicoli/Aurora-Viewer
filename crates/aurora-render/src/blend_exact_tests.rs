@@ -430,6 +430,7 @@ fn apply_fog(c:vec3<f32>,p:vec3<f32>)->vec3<f32> {{return c;}}
 fn band_gain(p:vec3<f32>)->vec3<f32> {{return vec3<f32>(1.0);}}
 fn band_haze(c:vec3<f32>,p:vec3<f32>,g:vec3<f32>)->vec3<f32> {{return c;}}
 fn band_show(c:vec3<f32>,p:vec3<f32>)->vec3<f32> {{return c;}}
+fn band_sky_reflected(p:vec3<f32>)->vec3<f32> {{return vec3<f32>(1.0);}}
 fn eval_material(v:VsOut,front:bool)->Material {{return Material(records[v.record].base_color);}}
 fn legacy_may_glare(r:DrawRecord,m:Material,p:vec3<f32>,at:vec2<f32>)->bool {{return false;}}
 fn shade_material(v:VsOut,m:Material)->Shaded {{return Shaded(m.color);}}
