@@ -1,0 +1,174 @@
+name: Fork check
+# names the ref, so that a script can find the run it started
+run-name: Fork check of ${{ inputs.ref }}
+
+# The checks of scripts/check.ps1, on GitHub's runners instead of the
+# owner's PC: formatting, clippy with warnings as errors (Windows; Linux
+# with dead code allowed, as upstream's CI), the tooling scripts' own tests
+# and, unless turned off, every test of the workspace. Run it on a branch of
+# this fork before its pull request, or before cutting a preview. Started
+# by hand from the Actions tab and never by a push, a tag or a pull
+# request. It lives on the fork's main only (GitHub starts a
+# workflow_dispatch workflow from the default branch's copy) and is never
+# proposed upstream.
+#
+# It builds nothing for testers (that is fork-build.yml) and needs no
+# secrets: the token is read-only. The jobs follow upstream's ci.yml
+# (lint, lint-linux, tests), whose parts and filters it keeps, so that what
+# passes here is what upstream's CI and merge queue run on the pull request.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch, tag or commit to check
+        type: string
+        default: dev/base
+      tests:
+        description: Run every test of the workspace (off - formatting, clippy and the quick tests only)
+        type: boolean
+        default: true
+
+# a new run for the same ref replaces the one still running
+concurrency:
+  group: fork-check-${{ inputs.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # Resolves the ref once, so that every job checks the same commit.
+  source:
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.resolve.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - name: Resolve
+        id: resolve
+        run: |
+          sha="$(git rev-parse HEAD)"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Checking $sha (${{ inputs.ref }})"
+
+  # upstream's `lint` job, and the tooling tests of check.ps1
+  lint:
+    name: fmt, clippy (Windows)
+    needs: source
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.sha }}
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      # the version of rust-toolchain.toml, as on every PC
+      - name: Rust stable
+        run: |
+          rustup toolchain install --profile minimal --no-self-update
+          rustup component add rustfmt clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: fork-check-lint
+      # Windows PowerShell 5.1, the one the Aurora tools run with
+      - name: PowerShell scripts parse
+        shell: powershell
+        run: ./scripts/check-scripts.ps1
+      # the tooling tests check.ps1 runs before formatting
+      - name: Tooling scripts' tests
+        shell: pwsh
+        run: |
+          foreach ($s in 'test-agent-hook', 'test-task-cleanup', 'test-review-claim', 'test-review-queue',
+                         'test-issue-lure-guard', 'test-runner-job-hook', 'test-build-release') {
+            Write-Host "== $s"
+            & "./scripts/$s.ps1"
+            if (-not $?) { throw "$s failed" }
+          }
+      - name: Formatting
+        run: cargo fmt --all -- --check
+      # profile "ci" (Cargo.toml): the workspace unoptimised, no debug info
+      - name: Clippy (warnings are errors)
+        run: cargo clippy --profile ci --workspace --all-targets --locked -- -D warnings
+      - name: Translation catalogues
+        run: cargo test --profile ci --workspace --locked --test catalogs --test user_catalog --test user_catalog_regional
+
+  # upstream's `lint-linux` job, always in full: the Linux code paths never
+  # build on Windows, and no PC here runs their tests
+  lint-linux:
+    name: clippy, tests (Linux)
+    needs: source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.sha }}
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      # ALSA for the sound, the rest for winit's X11 / Wayland back ends
+      - name: System libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libudev-dev libxkbcommon-dev libwayland-dev
+      - name: Rust stable
+        run: |
+          rustup toolchain install --profile minimal --no-self-update
+          rustup component add clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: fork-check-linux
+      # dead code is the Windows job's: Windows-only helpers build here
+      # without their callers
+      - name: Clippy (warnings are errors)
+        run: cargo clippy --profile ci --workspace --all-targets --locked -- -D warnings -A dead-code
+      - name: Tests of the media host and the updater
+        if: ${{ !inputs.tests }}
+        run: cargo test --profile ci --locked -p aurora-media -p aurora-updater
+      - name: Tests
+        if: ${{ inputs.tests }}
+        run: cargo test --profile ci --workspace --locked
+
+  # upstream's `tests` job: the workspace's tests on Windows, in the same
+  # three parts on three runners (filters and --skip are exact complements,
+  # so every test runs in one part and only one)
+  tests:
+    name: tests (Windows, ${{ matrix.part }})
+    needs: source
+    if: ${{ inputs.tests }}
+    runs-on: windows-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: chat
+            filter: "ui::chat::"
+          - part: interface
+            filter: "ui:: --skip ui::chat::"
+          - part: rest
+            filter: "--skip ui::"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.sha }}
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - name: Rust stable
+        run: rustup toolchain install --profile minimal --no-self-update
+      # the three parts build the same tests: one cache for them all
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: fork-check-tests
+          save-if: ${{ matrix.part == 'interface' }}
+      - name: Tests (${{ matrix.part }})
+        run: cargo test --profile ci --workspace --locked -- ${{ matrix.filter }}
