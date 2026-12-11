@@ -5913,6 +5913,15 @@ both open states and the selection count. Capture at frame 620.
   for now.
   `AURORA_PROFILE=1` prints `g_clouds=` (the noise, trace and
   reconstruction compute, in ms; the composite is inside the sky's time).
+- **`AURORA_CLOUDS_TRACE=quarter`**: the live view of the volumetric clouds
+  traces a quarter of the half resolution sky pixels a frame, in a 2x2
+  checker the history fills in, as it did before; anything else (the
+  default) traces every half resolution sky pixel each frame. With the
+  quarter, the clouds' edges show steps of 4 screen pixels on
+  `AURORA_DEMO_CLOUDS=broken` (zoom on an edge against the blue sky); with
+  every pixel they are smooth, close to a photo's
+  (`AURORA_DEMO_SNAPSHOT=save:…`, every pixel traced). `AURORA_PROFILE=1`
+  gives the cost of each (`g_clouds=`).
 - **`AURORA_CLOUDS=aurora|legacy`**: volumetric clouds or the Legacy Viewer's
   flat layer for this launch, whatever the setting says (and the demo
   scenario). Anything else changes nothing.
@@ -15330,6 +15339,7 @@ What the inventory must show with these scenarios:
 | `AURORA_FAR_TERRAIN=<km>` or `0` | Far terrain on at that distance (0.25 to 16), or off, for this launch, whatever the setting says (the setting stays as it is) |
 | `AURORA_CLOUDS=aurora` or `legacy` | Volumetric clouds or the Legacy Viewer's flat layer for this launch, over the setting (and over `AURORA_DEMO_CLOUDS`) |
 | `AURORA_CLOUD_NOISE=<file>` | Cloud noise file to read instead of the built-in one (a missing or damaged file tests the GPU fallback) |
+| `AURORA_CLOUDS_TRACE=quarter` | Volumetric clouds traced on a quarter of the half resolution pixels a frame, as before (the before / after of the edges) |
 | `AURORA_CLOUDS_DEBUG=weather` or `slice` | Measurement view of the volumetric clouds (the weather map, or vertical slices of the density) |
 | `AURORA_COLORED_AMBIENT=0`, `1` or `alt` | Sky ambient softened, grey under linear and HDR skies (Legacy Viewer), coloured at full strength like the first PBR release, or one second in two |
 | `AURORA_RIGGED_BLEND=exact`, `layers` or `exact-alt` | The order of the blended faces whatever the setting says: composed in the order of their fragments at each pixel; sorted, as the Standard choice of the setting; or the sorted order one second in three |

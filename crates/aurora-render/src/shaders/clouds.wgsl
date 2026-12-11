@@ -7,7 +7,8 @@
 //
 // Standalone module (its own bindings, no scene shader): the compute entry
 // points generate the noise (`gen_*`, a slice per frame), trace the sky
-// pixels at half resolution, a quarter of them per frame (`trace`), and
+// pixels at half resolution, all of them per frame (a quarter with
+// AURORA_CLOUDS_TRACE=quarter) (`trace`), and
 // rebuild the half resolution image from the trace and the history
 // (`recon`); the render entry points composite that image into the sky
 // (`vs_clouds`, `fs_clouds`, `fs_clouds_g`). The weather map is drawn by the
@@ -28,7 +29,7 @@ struct U {
     layer: vec4f,          // x: bottom, y: top (km above the camera), z: type (0 St .. 1 Cu)
     sizes: vec4u,          // full w, h, half w, h
     misc: vec4u,           // frame, steps, light steps, history valid
-    gen: vec4u,            // x: z of the first noise layer of this frame's slice; a still: yz: its first pixel in the whole image, w: sub-samples
+    gen: vec4u,            // x: z of the first noise layer of this frame's slice; a still: yz: its first pixel in the whole image, w: sub-samples; live: w: the trace's stride (1 or 2)
     planet: vec4f,         // x: the planet's radius (km), y: the camera's height above the sea (km), z: 1 = the world is drawn curved (curvature.rs)
 }
 
@@ -454,6 +455,11 @@ fn checker(frame: u32) -> vec2u {
         default: { return vec2u(0u, 1u); }
     }
 }
+// The live trace's stride (clouds.rs `trace_stride`): 1, every half-res
+// pixel each frame; 2, the 2x2 checker's quarter.
+fn stride() -> u32 { return select(1u, 2u, u.gen.w == 2u); }
+// The half-res pixel this frame's trace texel 0 of each block stands for.
+fn trace_origin() -> vec2u { return select(vec2u(0u), checker(u.misc.x), stride() == 2u); }
 fn jitter_of(p: vec2u) -> f32 {
     // Interleaved gradient noise, rotated each frame by the golden ratio.
     let ign = fract(52.9829189 * fract(0.06711056 * f32(p.x) + 0.00583715 * f32(p.y)));
@@ -495,12 +501,12 @@ fn read_samples(uv: vec2f) -> vec4f {
     return bilinear_samples(hist_t, uv * vec2f(textureDimensions(hist_t)) - 0.5);
 }
 
-// ---------------------------------------------------------------- main-view trace (sky pixels, half res, a quarter a frame)
+// ---------------------------------------------------------------- main-view trace (sky pixels, half res, all or a quarter a frame)
 @compute @workgroup_size(8, 8)
 fn trace(@builtin(global_invocation_id) id: vec3u) {
     let ts = textureDimensions(trace_w);
     if any(id.xy >= ts) { return; }
-    let hp = id.xy * 2u + checker(u.misc.x);
+    let hp = id.xy * stride() + trace_origin();
     let fpx = (vec2f(hp) + 0.5) * 2.0;
     if any(hp >= u.sizes.zw) || !near_sky(hp) {
         textureStore(trace_w, id.xy, NO_SAMPLE);
@@ -583,7 +589,7 @@ fn recon(@builtin(global_invocation_id) id: vec3u) {
         textureStore(hist_w, hp, NO_SAMPLE);
         return;
     }
-    let c = vec2i(hp / 2u);
+    let c = vec2i(hp / stride());
     let ts = vec2i(textureDimensions(trace_t)) - 1;
     // The clamp's range and the fallback mean, over the samples only.
     var mn = vec4f(1e9);
@@ -603,7 +609,7 @@ fn recon(@builtin(global_invocation_id) id: vec3u) {
     }
     let fresh = textureLoad(trace_t, c, 0);
     let depth = textureLoad(tdepth_t, c, 0).r;
-    let is_fresh = all(hp % 2u == checker(u.misc.x));
+    let is_fresh = stride() == 1u || all(hp % 2u == checker(u.misc.x));
     // Reprojection: the rotation, and the camera's horizontal move (the
     // pattern is anchored to the world); time comes through the clamp.
     let dir = view_dir(fpx);
@@ -621,7 +627,7 @@ fn recon(@builtin(global_invocation_id) id: vec3u) {
     }
     // The pixel is near the sky, so it always leaves with a sample: the
     // history, else (sky just uncovered by a moving object) the trace read
-    // bilinearly at this pixel (this frame's samples sit at `checker`), else
+    // bilinearly at this pixel (this frame's samples sit at `trace_origin`), else
     // its neighbours' mean, and "no cloud" only when an object hides the
     // whole neighbourhood.
     var o = vec4f(0.0, 0.0, 0.0, 1.0);
@@ -634,7 +640,7 @@ fn recon(@builtin(global_invocation_id) id: vec3u) {
             o = mix(h, fresh, 0.25);
         }
     } else {
-        let fill = bilinear_samples(trace_t, (vec2f(hp) - vec2f(checker(u.misc.x))) * 0.5);
+        let fill = bilinear_samples(trace_t, (vec2f(hp) - vec2f(trace_origin())) / f32(stride()));
         if has_sample(fill) {
             o = fill;
         } else if n > 0.0 {

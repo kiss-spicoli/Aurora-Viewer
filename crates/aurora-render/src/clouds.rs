@@ -31,7 +31,8 @@
 //! 2. the noise textures: read from the shipped file (clouds_noise.rs) by a
 //!    thread and uploaded the frame it is done, then nothing; when the file
 //!    cannot be read, a slice of the base noise a frame for 16 frames;
-//! 3. the trace: a quarter of the half resolution sky pixels, a march of 64
+//! 3. the trace: every half resolution sky pixel (a quarter of them with
+//!    `AURORA_CLOUDS_TRACE=quarter`, [`trace_stride`]), a march of 64
 //!    steps (up to 96 at grazing angles; stills 128) with a light march per sample;
 //! 4. the reconstruction: the half resolution image from the trace and the
 //!    history, reprojected for the camera's rotation and its horizontal
@@ -221,6 +222,24 @@ impl Params {
 /// `AURORA_CLOUDS_DEBUG=weather`: the weather map's coverage instead of the
 /// clouds; `slice`: vertical slices of the density, for measuring the aspect
 /// of the heaps (0: the clouds).
+/// Spacing, in half resolution pixels, of the live trace's samples: 1, every
+/// pixel each frame (the default); 2, a quarter of them a frame in a 2x2
+/// checker (`AURORA_CLOUDS_TRACE=quarter`), the history filling the rest. With
+/// the quarter the clouds' edges showed steps of its 2x2 blocks (4 screen
+/// pixels) on the live view, where a photo (every pixel traced) had none.
+fn trace_stride() -> u32 {
+    static STRIDE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *STRIDE.get_or_init(|| match std::env::var("AURORA_CLOUDS_TRACE").as_deref().map(str::trim) {
+        Ok("quarter") => 2,
+        _ => 1,
+    })
+}
+
+/// Side of the live trace's image for a half resolution side `half`.
+fn trace_side(half: u32, stride: u32) -> u32 {
+    half.div_ceil(stride)
+}
+
 fn debug_view() -> u32 {
     static VIEW: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *VIEW.get_or_init(|| match std::env::var("AURORA_CLOUDS_DEBUG").as_deref().map(str::trim) {
@@ -810,7 +829,7 @@ impl Clouds {
             // (the noise slice, then a still's origin and sub-samples)
             gen_z: match still {
                 Some(s) => [step.base_z.unwrap_or(0), s.origin.0, s.origin.1, STILL_SAMPLES],
-                None => [step.base_z.unwrap_or(0), 0, 0, 0],
+                None => [step.base_z.unwrap_or(0), 0, 0, trace_stride()],
             },
             planet: [p.planet_km, p.sea_below_km, f32::from(u8::from(p.curved)), 0.0],
         };
@@ -905,7 +924,7 @@ impl Clouds {
         };
         let write = self.latest.map_or(0, |i| 1 - i);
         let read = self.latest.unwrap_or(1 - write);
-        let ts = (hw.div_ceil(2), hh.div_ceil(2));
+        let ts = (trace_side(hw, trace_stride()), trace_side(hh, trace_stride()));
         pass(
             "cloud trace",
             &self.pipelines.trace,
@@ -957,7 +976,7 @@ impl Clouds {
         use wgpu::TextureDimension::D2;
         use wgpu::TextureFormat::Rgba16Float;
         let (hw, hh) = (size.0 / 2, size.1 / 2);
-        let ts = (hw.div_ceil(2), hh.div_ceil(2));
+        let ts = (trace_side(hw, trace_stride()), trace_side(hh, trace_stride()));
         let both = wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING;
         let view = |label: &str, w: u32, h: u32| texture(device, label, [w, h, 1], D2, Rgba16Float, both).create_view(&Default::default());
         Sized {
@@ -1083,6 +1102,15 @@ fn drop_live<T>(still: bool, latest: &mut Option<usize>, kept_still: &mut Option
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_trace_covers_every_half_resolution_pixel_at_both_strides() {
+        for half in [1u32, 2, 7, 640, 1387] {
+            assert_eq!(trace_side(half, 1), half, "every pixel: one texel each");
+            // (the checker's texel n stands for pixels 2n and 2n + 1)
+            assert!(trace_side(half, 2) * 2 >= half && (trace_side(half, 2) - 1) * 2 < half);
+        }
+    }
 
     #[test]
     fn a_skipped_live_frame_drops_the_history_and_the_still() {
