@@ -1,6 +1,6 @@
 <div align="center">
 
-# My undistributed, unsupported research fork of the Aurora Viewer.
+# My undistributed, unsupported research fork of the [Aurora Viewer](https://github.com/Aurora-Viewer/Aurora-Viewer).
 
 Aurora Viewer is a Second Life client written in Rust, with a modern GPU
 renderer (wgpu on Vulkan) and a clean, flat interface. It is a new codebase: 
