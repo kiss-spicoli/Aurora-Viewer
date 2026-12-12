@@ -895,7 +895,7 @@ fn a_part_drawn_without_an_extra_waits_for_the_extras_then_is_kept() {
     // without it again: kept (the log says so)
     assert_eq!(c.check(ms(2100), false, Some(ms(6000))), PartVerdict::KeepWithout);
     // a wait of a minute is cut to the longest a part waits
-    c.next_part();
+    let mut c = PartCheck::default();
     assert_eq!(c.check(t0, false, Some(ms(64_000))), PartVerdict::Again);
     assert!(!c.due(t0 + PART_EXTRA_WAIT - std::time::Duration::from_millis(1)));
     assert!(c.due(t0 + PART_EXTRA_WAIT));
@@ -905,6 +905,31 @@ fn a_part_drawn_without_an_extra_waits_for_the_extras_then_is_kept() {
     c.next_part();
     assert_eq!(c.check(ms(500), false, Some(ms(100))), PartVerdict::Again);
     assert!(c.due(ms(500)));
+}
+
+#[test]
+fn the_parts_after_one_still_without_its_extra_are_not_drawn_again() {
+    let t0 = std::time::Instant::now();
+    let s = std::time::Duration::from_secs;
+    let mut c = PartCheck::default();
+    // the first part waits, then is still without: the memory does not give it back
+    assert_eq!(c.check(t0, false, Some(t0 + s(60))), PartVerdict::Again);
+    assert_eq!(c.check(t0 + s(10), false, Some(t0 + s(70))), PartVerdict::KeepWithout);
+    // the next ones are kept at once, with no second drawing and no wait
+    for part in 1..5 {
+        c.next_part();
+        assert_eq!(c.check(t0 + s(10 + part), false, Some(t0 + s(70))), PartVerdict::KeepWithout);
+        assert!(c.due(t0 + s(10 + part)));
+    }
+    // a black part is still drawn again
+    c.next_part();
+    assert_eq!(c.check(t0 + s(20), true, None), PartVerdict::Again);
+    c.next_part();
+    // one that comes with everything shows the memory is back: the next one
+    // that lacks an extra is drawn again
+    assert_eq!(c.check(t0 + s(21), false, None), PartVerdict::Keep);
+    c.next_part();
+    assert_eq!(c.check(t0 + s(22), false, Some(t0 + s(24))), PartVerdict::Again);
 }
 
 #[test]

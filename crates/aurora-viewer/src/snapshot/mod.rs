@@ -874,7 +874,8 @@ pub const PART_EXTRA_WAIT: std::time::Duration = std::time::Duration::from_secs(
 
 /// The longest a whole photo's parts wait for the extras together: past
 /// it, a part drawn without one is kept at once (said in the log), not
-/// held for every part of a photo drawn while the memory stays full.
+/// held for every part of a photo drawn while the memory stays full. Less
+/// when a part drawn again is still without ([`PartCheck`]).
 pub const PHOTO_EXTRA_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Whether a photo's part just drawn is kept (`PartCheck::check`): the
@@ -891,6 +892,10 @@ pub struct PartCheck {
     not_before: Option<std::time::Instant>,
     /// The waits of the photo's parts so far ([`PHOTO_EXTRA_WAIT`]).
     waited: std::time::Duration,
+    /// A part drawn again was still without its extra: the memory is not
+    /// giving it back, and the parts that follow are not drawn again (nor
+    /// waited for) until one comes with everything.
+    futile: bool,
 }
 
 /// The outcome of [`PartCheck::check`].
@@ -915,10 +920,18 @@ impl PartCheck {
     /// frame went without an extra, with the extras' next try.
     pub fn check(&mut self, now: std::time::Instant, black: bool, without: Option<std::time::Instant>) -> PartVerdict {
         if !black && without.is_none() {
+            self.futile = false;
             return PartVerdict::Keep;
         }
         if self.again {
-            return if black { PartVerdict::KeepBlack } else { PartVerdict::KeepWithout };
+            if black {
+                return PartVerdict::KeepBlack;
+            }
+            self.futile = true;
+            return PartVerdict::KeepWithout;
+        }
+        if !black && self.futile {
+            return PartVerdict::KeepWithout;
         }
         // (a black part is drawn again with the next frame; one without
         // an extra once the extras are tried again, or after the longest
