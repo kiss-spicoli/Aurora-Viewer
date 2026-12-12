@@ -679,6 +679,10 @@ pub struct Refusals {
     /// targets are remade, since a required target can refuse right after.
     said: bool,
     extras: Backoff,
+    /// An extra the frame wanted was refused or left out while its wait
+    /// runs, since the last [`Self::take_went_without`]: a photo's part so
+    /// drawn lacks what its neighbours have, and is drawn again.
+    went_without: bool,
 }
 
 impl Refusals {
@@ -736,6 +740,27 @@ impl Refusals {
         self.extras.ready(now)
     }
 
+    /// An extra the frame wants and does not have may be made now; false
+    /// while a refusal is waited out, the frame then going without it
+    /// (noted for [`Self::take_went_without`]).
+    pub fn extra_due(&mut self, now: Instant) -> bool {
+        let ready = self.extras.ready(now);
+        self.went_without |= !ready;
+        ready
+    }
+
+    /// The frame goes without an extra it wants, left out while a refusal
+    /// is waited out (a refusal itself is noted by [`Self::extra`]).
+    pub fn went_without(&mut self) {
+        self.went_without = true;
+    }
+
+    /// Whether a frame went without an extra since the last call, and
+    /// when the extras may be tried again (now if no wait runs).
+    pub fn take_went_without(&mut self, now: Instant) -> Option<Instant> {
+        std::mem::take(&mut self.went_without).then(|| self.extras.next_try().unwrap_or(now))
+    }
+
     /// The outcome of an extra made on first use; true the first time it
     /// is refused (to say so).
     pub fn extra(&mut self, refused: bool, now: Instant) -> bool {
@@ -752,6 +777,7 @@ impl Refusals {
         }
         let first = !self.extras.waiting();
         self.extras.failed_try(now);
+        self.went_without = true;
         first
     }
 }
@@ -1186,6 +1212,30 @@ mod tests {
         r.extra(true, t0);
         r.targets_made();
         assert!(!r.extras_ready(t0 + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn a_frame_without_an_extra_it_wants_is_told_with_the_next_try() {
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        let mut r = Refusals::default();
+        // nothing refused: nothing gone without
+        assert!(r.extra_due(t0));
+        assert!(!r.extra(false, t0));
+        assert_eq!(r.take_went_without(t0), None);
+        // refused: that frame went without it, tried again in 2 s
+        assert!(r.extra(true, t0));
+        assert_eq!(r.take_went_without(t0), Some(t0 + s(2)));
+        assert_eq!(r.take_went_without(t0), None, "told once");
+        // a later frame that wants it while the wait runs goes without too
+        assert!(!r.extra_due(t0 + s(1)));
+        assert_eq!(r.take_went_without(t0 + s(1)), Some(t0 + s(2)));
+        // asking whether the extras may be made says nothing of the frame
+        assert!(!r.extras_ready(t0 + s(1)));
+        assert_eq!(r.take_went_without(t0 + s(1)), None);
+        // nor does a frame that has what it wants
+        assert!(r.extra_due(t0 + s(2)));
+        assert_eq!(r.take_went_without(t0 + s(2)), None);
     }
 
     #[test]

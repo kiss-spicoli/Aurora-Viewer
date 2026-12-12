@@ -175,6 +175,9 @@ struct Job {
     context: ContextPass,
     /// Its parts wait while the 3D drawing is paused behind.
     paused: snapshot::PausedWait,
+    /// The current part is drawn again when it came back black or without
+    /// an extra (`snapshot::PartCheck`).
+    check: snapshot::PartCheck,
 }
 
 /// A held photo (freeze frame) and what shows it.
@@ -655,9 +658,15 @@ impl App {
                     job.next = 0;
                     job.pixels = Vec::new();
                     job.hold = None;
+                    job.check.next_part();
                     job.context = ContextPass::plan(job.size, job.tiles.len(), occlusion);
                     return None;
                 }
+            }
+            // a part drawn without an extra waits for the extras' next try
+            // before it is drawn again (the world held still meanwhile)
+            if !job.check.due(Instant::now()) {
+                return None;
             }
         }
         if job.asked {
@@ -772,6 +781,7 @@ impl App {
         let Some(answer) = renderer.snapshot.take() else {
             return;
         };
+        let went_without = renderer.snapshot_went_without.take();
         let Some(job) = self.snapshots.job.as_mut() else {
             return;
         };
@@ -794,7 +804,39 @@ impl App {
         }
         let pass = job.tiles[job.next];
         let Some((_, _, pixels)) = answer.filter(|(w, h, _)| (*w, *h) == (pass.draw.width, pass.draw.height)) else {
-            log::warn!("photo: part {} of {} not drawn", job.next + 1, job.tiles.len());
+            // the video memory refused the pass's targets (the renderer
+            // draws the interface alone and sends no frame back): drawn
+            // again from the start in smaller parts, below the live frame's
+            // size if need be (a card over its budget cannot hold that
+            // either); given up with the device lost, or once the parts
+            // are down to `snapshot::MIN_REFUSED_PIXELS`
+            let part = (job.next + 1, job.tiles.len());
+            let size = job.size;
+            if !renderer.device_lost()
+                && self
+                    .snapshots
+                    .gpu_cost
+                    .refused(u64::from(pass.draw.width) * u64::from(pass.draw.height))
+            {
+                let tiles = self.photo_tiles(renderer, size);
+                log::warn!(
+                    "photo: part {} of {} ({} x {}) not drawn (out of video memory?): drawn again in {} part(s)",
+                    part.0,
+                    part.1,
+                    pass.draw.width,
+                    pass.draw.height,
+                    tiles.len()
+                );
+                if let Some(job) = self.snapshots.job.as_mut() {
+                    job.tiles = tiles;
+                    job.next = 0;
+                    job.pixels = Vec::new();
+                    job.hold = None;
+                    job.check.next_part();
+                }
+                return;
+            }
+            log::warn!("photo: part {} of {} not drawn", part.0, part.1);
             self.snapshots.job = None;
             self.snapshots.message = Some((aurora_i18n::tr!("photo-draw-failed").to_owned(), true));
             return;
@@ -812,16 +854,18 @@ impl App {
         }
         // a pass the driver ended (the GPU reset under it, past its time
         // limit) reads back black, its alpha opaque: drawn again from the
-        // start in smaller parts, for the rest of the photo. A part no
+        // start in smaller parts, for the rest of the photo. A pass no
         // larger than the window's frame, which is drawn every frame, is
-        // black for real (a dark scene, a look's bars): kept. A cut-out
-        // photo is black where nothing is drawn: not checked.
-        if !job.cutout
-            && snapshot::blank(&pixels)
-            && self
-                .snapshots
-                .gpu_cost
-                .failed(u64::from(pass.draw.width) * u64::from(pass.draw.height), renderer.size())
+        // not split: a part of several is drawn once more below
+        // (`snapshot::PartCheck`), a single pass is the photo's own black (a
+        // dark scene, a look's bars). A cut-out photo is black where nothing
+        // is drawn: not checked.
+        let black = !job.cutout && snapshot::blank(&pixels);
+        if black
+            && self.snapshots.gpu_cost.failed(
+                u64::from(pass.draw.width) * u64::from(pass.draw.height),
+                snapshot::world_frame(renderer.size(), self.settings.render_scale_percent),
+            )
         {
             let part = (job.next + 1, job.tiles.len());
             let size = job.size;
@@ -839,8 +883,39 @@ impl App {
                 job.next = 0;
                 job.pixels = Vec::new();
                 job.hold = None;
+                job.check.next_part();
             }
             return;
+        }
+        // the parts must look alike: one black, or drawn without an extra
+        // the others have (a look, the clouds, the depth of field…), is
+        // drawn once more at the same size; the second is kept
+        let part = (job.next + 1, job.tiles.len());
+        let black_part = black && job.tiles.len() > 1;
+        match job.check.check(Instant::now(), black_part, went_without) {
+            snapshot::PartVerdict::Keep => {}
+            snapshot::PartVerdict::Again => {
+                if black_part {
+                    log::warn!("photo: part {} of {} came back black: drawn again", part.0, part.1);
+                } else {
+                    log::warn!(
+                        "photo: part {} of {} drawn without an effect the video memory refused: drawn again",
+                        part.0,
+                        part.1
+                    );
+                }
+                return;
+            }
+            snapshot::PartVerdict::KeepBlack => {
+                log::info!("photo: part {} of {} black again: kept (black in the photo)", part.0, part.1);
+            }
+            snapshot::PartVerdict::KeepWithout => {
+                log::warn!(
+                    "photo: part {} of {} drawn without an effect the video memory refused: kept as it is",
+                    part.0,
+                    part.1
+                );
+            }
         }
         if job.tiles.len() == 1 {
             job.pixels = pixels;
@@ -851,6 +926,7 @@ impl App {
             snapshot::stitch(&mut job.pixels, job.size.0, pass, &pixels);
         }
         job.next += 1;
+        job.check.next_part();
         if job.next < job.tiles.len() {
             return;
         }
@@ -1281,6 +1357,7 @@ impl App {
             hold: None,
             context,
             paused: Default::default(),
+            check: Default::default(),
         });
         if !looks {
             return;
@@ -1485,7 +1562,10 @@ impl App {
             .video_memory
             .read(&renderer.device)
             .map_or(DEFAULT_TARGET_BYTES, |m| m.budget.saturating_sub(m.usage) / 2);
-        snapshot::pass_pixels(free, per_pixel, renderer.size()).min(self.snapshots.gpu_cost.pass_pixels(renderer.size(), ms))
+        // (the floor is the world frame drawn every frame, at the render
+        // scale: the window's size at 50 % on a 4K screen is four times it)
+        let frame = snapshot::world_frame(renderer.size(), self.settings.render_scale_percent);
+        snapshot::pass_pixels(free, per_pixel, frame).min(self.snapshots.gpu_cost.pass_pixels(frame, ms))
     }
 
     /// LLViewerWindow::playSnapshotAnimAndSound: the snapshot animation and

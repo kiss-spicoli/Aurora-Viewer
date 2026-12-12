@@ -189,6 +189,11 @@ pub(crate) struct FrameResult {
     /// The frame was a photo (`Capture::Snapshot`): `captured` is its image,
     /// None when it could not be drawn.
     pub snapshot: bool,
+    /// The frame went without an extra it wanted, which the video memory
+    /// refused or whose refusal is waited out (`gpu_alloc::Refusals`): when
+    /// the extras may be tried again. A photo's part so drawn lacks what
+    /// the others have (a look, the clouds, the depth of field…).
+    pub went_without: Option<Instant>,
     /// The oldest panorama asked whose readback is over (width, height,
     /// RGBA8); Some(None) when it could not be made.
     pub equirect: Option<crate::equirect::Answer>,

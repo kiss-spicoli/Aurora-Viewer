@@ -854,7 +854,106 @@ fn a_pass_the_driver_ended_reads_back_blank() {
     assert!(blank(&[0, 0, 0, 255, 0, 0, 0, 255]));
     assert!(blank(&[0; 16]));
     // one pixel of light is a photo
-    assert!(!blank(&[0, 0, 0, 255, 0, 0, 1, 255]));
+    assert!(!blank(&[0, 0, 0, 255, 0, 0, 40, 255]));
+    // a look's dither or grain over black is still a black pass: a step or
+    // two everywhere, a lighter speck in a thousand pixels
+    assert!(blank(&[1, 2, 1, 255].repeat(500)));
+    let mut grain = [0, 0, 0, 255].repeat(1000);
+    grain[..4].copy_from_slice(&[60, 60, 60, 255]);
+    assert!(blank(&grain));
+    // more than that is a dark photo, not a black pass
+    grain[4..8].copy_from_slice(&[60, 60, 60, 255]);
+    assert!(!blank(&grain));
+}
+
+#[test]
+fn a_black_part_is_drawn_once_more_at_once_then_kept() {
+    let t0 = std::time::Instant::now();
+    let mut c = PartCheck::default();
+    assert_eq!(c.check(t0, false, None), PartVerdict::Keep);
+    // black: drawn again with the next frame, not waited for
+    assert_eq!(c.check(t0, true, None), PartVerdict::Again);
+    assert!(c.due(t0));
+    // black again: the photo's own black
+    assert_eq!(c.check(t0, true, None), PartVerdict::KeepBlack);
+    // the next part has its own second chance
+    c.next_part();
+    assert_eq!(c.check(t0, true, None), PartVerdict::Again);
+    assert_eq!(c.check(t0, false, None), PartVerdict::Keep);
+}
+
+#[test]
+fn a_part_drawn_without_an_extra_waits_for_the_extras_then_is_kept() {
+    let t0 = std::time::Instant::now();
+    let ms = |ms: u64| t0 + std::time::Duration::from_millis(ms);
+    let mut c = PartCheck::default();
+    // the extras are tried again in 2 s: drawn again then
+    assert_eq!(c.check(t0, false, Some(ms(2000))), PartVerdict::Again);
+    assert!(!c.due(ms(1999)));
+    assert!(c.due(ms(2000)));
+    assert!(c.due(ms(2001)), "asked once due, not waited again");
+    // without it again: kept (the log says so)
+    assert_eq!(c.check(ms(2100), false, Some(ms(6000))), PartVerdict::KeepWithout);
+    // a wait of a minute is cut to the longest a part waits
+    let mut c = PartCheck::default();
+    assert_eq!(c.check(t0, false, Some(ms(64_000))), PartVerdict::Again);
+    assert!(!c.due(t0 + PART_EXTRA_WAIT - std::time::Duration::from_millis(1)));
+    assert!(c.due(t0 + PART_EXTRA_WAIT));
+    // drawn with it the second time: kept
+    assert_eq!(c.check(t0 + PART_EXTRA_WAIT, false, None), PartVerdict::Keep);
+    // an extra due already: drawn again with the next frame
+    c.next_part();
+    assert_eq!(c.check(ms(500), false, Some(ms(100))), PartVerdict::Again);
+    assert!(c.due(ms(500)));
+}
+
+#[test]
+fn the_parts_after_one_still_without_its_extra_are_not_drawn_again() {
+    let t0 = std::time::Instant::now();
+    let s = std::time::Duration::from_secs;
+    let mut c = PartCheck::default();
+    // the first part waits, then is still without: the memory does not give it back
+    assert_eq!(c.check(t0, false, Some(t0 + s(60))), PartVerdict::Again);
+    assert_eq!(c.check(t0 + s(10), false, Some(t0 + s(70))), PartVerdict::KeepWithout);
+    // the next ones are kept at once, with no second drawing and no wait
+    for part in 1..5 {
+        c.next_part();
+        assert_eq!(c.check(t0 + s(10 + part), false, Some(t0 + s(70))), PartVerdict::KeepWithout);
+        assert!(c.due(t0 + s(10 + part)));
+    }
+    // a black part is still drawn again
+    c.next_part();
+    assert_eq!(c.check(t0 + s(20), true, None), PartVerdict::Again);
+    c.next_part();
+    // one that comes with everything shows the memory is back: the next one
+    // that lacks an extra is drawn again
+    assert_eq!(c.check(t0 + s(21), false, None), PartVerdict::Keep);
+    c.next_part();
+    assert_eq!(c.check(t0 + s(22), false, Some(t0 + s(24))), PartVerdict::Again);
+}
+
+#[test]
+fn the_parts_of_a_photo_wait_for_the_extras_a_while_in_all() {
+    let t0 = std::time::Instant::now();
+    let s = std::time::Duration::from_secs;
+    let mut c = PartCheck::default();
+    // three parts wait their 10 s: the photo's 30 s
+    for part in 0..3 {
+        let now = t0 + s(20 * part);
+        c.next_part();
+        assert_eq!(c.check(now, false, Some(now + s(60))), PartVerdict::Again);
+        assert_eq!(c.check(now + s(10), false, None), PartVerdict::Keep);
+    }
+    // the next one is kept as it came, without waiting
+    c.next_part();
+    assert_eq!(c.check(t0 + s(100), false, Some(t0 + s(160))), PartVerdict::KeepWithout);
+    // the extras due already: drawn again at once, no wait spent
+    c.next_part();
+    assert_eq!(c.check(t0 + s(101), false, Some(t0 + s(100))), PartVerdict::Again);
+    assert!(c.due(t0 + s(101)));
+    // a black part is drawn again whatever the waits
+    c.next_part();
+    assert_eq!(c.check(t0 + s(102), true, None), PartVerdict::Again);
 }
 
 #[test]
@@ -885,4 +984,53 @@ fn a_photo_waits_while_the_drawing_is_paused_then_starts_over_once_the_textures_
         PausedPart::Wait
     );
     assert_eq!(w.next(at(700) + quality::DETAIL_WAIT, false, 5, 9), PausedPart::Draw);
+}
+
+#[test]
+fn the_world_frame_is_the_window_at_the_render_scale() {
+    assert_eq!(world_frame((1920, 1080), 100), (1920, 1080));
+    // a 4K window drawn at half scale: the live frame is 2 Mpx, not 8
+    assert_eq!(world_frame((3840, 2126), 50), (1920, 1063));
+    // (the scale is clamped like the setting)
+    assert_eq!(world_frame((3840, 2160), 10), (1920, 1080));
+    assert_eq!(world_frame((3840, 2160), 200), (3840, 2160));
+    assert_eq!(world_frame((1, 1), 50), (1, 1));
+}
+
+#[test]
+fn a_tight_card_at_half_scale_plans_passes_of_the_live_frame() {
+    // the log of the failed photo: 483 MB free (half of it for the pass),
+    // 361 bytes a pixel, a 4K window at 50 %
+    let frame = world_frame((3840, 2126), 50);
+    let max = pass_pixels(483 << 20 >> 1, 361, frame);
+    assert_eq!(max, 1920 * 1063);
+    assert!(max < 3840 * 2126);
+}
+
+#[test]
+fn a_refused_pass_splits_below_the_live_frame() {
+    // render scale 100 % on a 4K window: the live frame is the window
+    let window = (3840, 2126);
+    let mut cost = GpuCost::default();
+    let before = cost.pass_pixels(window, PASS_GPU_MS);
+    assert!(before >= 3840 * 2126);
+    // a 2688 x 2304 part refused: a quarter of it, under the window's frame
+    assert!(cost.refused(2688 * 2304));
+    assert_eq!(cost.pass_pixels(window, PASS_GPU_MS), 2688 * 2304 / 4);
+    // down to the floor, then given up
+    assert!(cost.refused(2688 * 2304 / 4));
+    assert_eq!(cost.pass_pixels(window, PASS_GPU_MS), MIN_REFUSED_PIXELS);
+    assert!(!cost.refused(MIN_REFUSED_PIXELS));
+    // a new photo is planned without it
+    cost.new_photo();
+    assert_eq!(cost.pass_pixels(window, PASS_GPU_MS), before);
+}
+
+#[test]
+fn a_blank_pass_still_stops_at_the_live_frame() {
+    let window = (1920, 1080);
+    let mut cost = GpuCost::default();
+    assert!(!cost.failed(1920 * 1080, window));
+    assert!(cost.failed(3840 * 2160, window));
+    assert_eq!(cost.pass_pixels(window, PASS_GPU_MS), 1920 * 1080);
 }
