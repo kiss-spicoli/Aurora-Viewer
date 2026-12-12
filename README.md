@@ -1,10 +1,6 @@
 <div align="center">
 
-<img src="assets/branding/aurora-logo.svg" alt="Aurora Viewer" width="180">
-
-# Aurora Viewer
-
-My undistributed, unsupported research fork of the Aurora Viewer.
+# My undistributed, unsupported research fork of the Aurora Viewer.
 
 Aurora Viewer is a Second Life client written in Rust, with a modern GPU
 renderer (wgpu on Vulkan) and a clean, flat interface. It is a new codebase: 
@@ -13,7 +9,7 @@ Firestorm, credited file by file ([NOTICE.md](NOTICE.md)). It follows the
 behaviour of the Legacy Viewer — same protocol, same rules, same defaults —
 while rethinking the user interface.
 
-> **Status:** unsupported research fork
+> **Status:** undistributed, unsupported research fork
 
 Questions and ideas are welcome on [Discord](https://discord.gg/TK4nbMGmKt).
 
