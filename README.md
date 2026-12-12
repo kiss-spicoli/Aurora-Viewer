@@ -4,12 +4,12 @@
 
 # Aurora Viewer
 
-My unsupported research fork of the Aurora Viewer.
+My undistributed, unsupported research fork of the Aurora Viewer.
 
 Aurora Viewer is a Second Life client written in Rust, with a modern GPU
-renderer (wgpu on Vulkan) and a clean, flat interface. It is a new codebase,
-not a fork: many of its parts are Rust ports of code from the Second Life
-viewer and Firestorm, credited file by file ([NOTICE.md](NOTICE.md)). It follows the
+renderer (wgpu on Vulkan) and a clean, flat interface. It is a new codebase: 
+many of its parts are Rust ports of code from the Second Life viewer and 
+Firestorm, credited file by file ([NOTICE.md](NOTICE.md)). It follows the
 behaviour of the Legacy Viewer — same protocol, same rules, same defaults —
 while rethinking the user interface.
 
