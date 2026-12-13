@@ -20,6 +20,9 @@
 //   newview/app_settings/shaders/class3/environment/waterF.glsl
 //     Copyright (C) 2007-2024, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   (KStorm viewer) newview/ksbands.cpp
+//     written by Kissmy Spicoli (KStorm); no copyright line
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -365,6 +368,18 @@ struct FrameU {
     /// texel offset to the map before, z the factor its depths are scaled
     /// by; w unused.
     snow_trail_carry: [f32; 4],
+    /// Distance bands (`DistanceBands::uniform`), the main view and its
+    /// planar reflections (water, mirror) only: zero in every other pass, so
+    /// no probe nor impostor picture bakes them in.
+    band_edges: [f32; 4],
+    band_mid: [f32; 4],
+    band_far: [f32; 4],
+    band_water: [f32; 4],
+    band_near: [f32; 4],
+    /// xyz where the bands are measured from: the real camera, in a
+    /// mirrored pass too, so a reflected face takes the band of where it
+    /// stands (common.wgsl `band_weights`).
+    band_origin: [f32; 4],
 }
 
 /// Must match `ShadowParams` in object.wgsl.
@@ -423,6 +438,11 @@ fn dither_step(format: wgpu::TextureFormat) -> f32 {
 
 /// Where `PostU::auto_exposure` sits in the post uniforms.
 const POST_AUTO_EXPOSURE_OFFSET: u64 = std::mem::offset_of!(PostU, auto_exposure) as u64;
+
+/// Frames the automatic exposure meters before the distance bands may hold
+/// it, so a session that starts with them on does not hold an exposure that
+/// was never measured (KStorm's METER_FRAMES, indra/newview/ksbands.cpp).
+const BANDS_METER_FRAMES: u32 = 120;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -3151,6 +3171,8 @@ pub(crate) struct Backend {
     /// The last frame's projection and view, without the jitter, for the
     /// motion vectors.
     prev_motion_view: Option<(Mat4, Mat4)>,
+    /// Frames drawn, up to `BANDS_METER_FRAMES`.
+    bands_metered: u32,
     frame_index: u64,
     /// Texture animation clock (tex_anim.rs) and its value for this frame.
     anim_clock: crate::tex_anim::AnimClock,
@@ -7272,6 +7294,7 @@ impl Backend {
             taa_jitter: glam::Vec2::ZERO,
             prev_view_proj: None,
             prev_motion_view: None,
+            bands_metered: 0,
             frame_index: 0,
             anim_clock,
             anim_now: [0; 4],
@@ -14754,6 +14777,12 @@ impl Backend {
         }
         let mut main = self.frame_uniforms(fu, fu.view, Some(fu.camera_pos), &cascades, &splits);
         main.cam_up[3] = camera_water_level;
+        if let Some(bands) = &f.bands {
+            // the bands' colours are never part of a photo
+            let show = snapshot.is_none() && !f.photo_job;
+            [main.band_edges, main.band_mid, main.band_far, main.band_water, main.band_near] = bands.uniform(show);
+            main.band_origin = main.camera_pos;
+        }
         // the optional shader paths the passes below take (`paths_used`);
         // Aurora Weather's fog kept while it is on, under the water too
         let mut paths = ShaderPaths::NONE.with(ShaderPaths::WEATHER, f.fog.is_some());
@@ -15174,6 +15203,9 @@ impl Backend {
         let fu_sun_color = main.sun_color;
         let fu_sky = [main.sky_zenith, main.sky_horizon, main.ground_color];
         let fu_sky_rows = crate::rt_hit_light::sky_rows(&f.sky, main.soft[1]);
+        // the distance bands, for the reflected hits the view does not show
+        // (rt_reflect.wgsl `hit_band`)
+        let traced_bands = [main.band_edges, main.band_near, main.band_mid, main.band_far];
         // the lying snow, where the traced rays land (rt_snow.wgsl): what
         // the view's pixels take it from
         let fu_snow = {
@@ -15271,6 +15303,7 @@ impl Backend {
         // Its shadows are the main view's cascades (shadow_factor picks them
         // from the real camera); without the probes its surfaces took the
         // sky's light, pale skin and black latex turned blue (#3479)
+        let band_origin = main.band_origin;
         let refl_frame = |this: &Self, n: Vec3, d: f32, keep_offset: f32, lit: bool| {
             let m = reflection_matrix(n, d);
             let mut rf = f.clone();
@@ -15278,6 +15311,14 @@ impl Backend {
             let mut u = this.frame_uniforms(&rf, f.view * m, None, &cascades, &splits);
             // 2: a reflection pass whose view is mirrored (mirrored_pass, common.wgsl)
             u.misc = [0.0, 0.0, 0.0, 2.0];
+            // Distance bands: each reflected face takes the band of where it
+            // stands, measured from the real camera; the surfaces that show
+            // the image take their own back (common.wgsl `band_unbanded`).
+            // Show bands colours the view, not what it mirrors.
+            if let Some(bands) = &f.bands {
+                [u.band_edges, u.band_mid, u.band_far, u.band_water, u.band_near] = bands.uniform(false);
+                u.band_origin = band_origin;
+            }
             u.clip_plane = n.extend(d + keep_offset).to_array();
             if lit {
                 u.light_sets.mode[2] |= crate::probes::capture_lighting::LIT;
@@ -17406,6 +17447,7 @@ impl Backend {
                 indirect_strength: crate::gtao::intensity_override().unwrap_or(self.settings.screen_indirect_intensity),
                 snow: fu_snow,
                 snow_memory: &self.water_effects.rain_wet_view,
+                bands: traced_bands,
             };
             for n in 0..rounds {
                 let round = if rt_still {
@@ -18632,6 +18674,7 @@ impl Backend {
                         indirect_strength: crate::gtao::intensity_override().unwrap_or(self.settings.screen_indirect_intensity),
                         snow: fu_snow,
                         snow_memory: &self.water_effects.rain_wet_view,
+                        bands: traced_bands,
                     };
                     rt.encode_reflections(
                         &self.device,
@@ -19759,6 +19802,11 @@ impl Backend {
         // ---- automatic exposure, from the resolved scene and the glow of
         // the last frame, into the post uniforms the glow, the bloom and the
         // tone mapping read
+        // Distance bands change the light it meters, and it would undo them
+        // over the whole picture, local lights included: held while they are
+        // on, once it has had some frames to measure the scene.
+        self.bands_metered = (self.bands_metered + 1).min(BANDS_METER_FRAMES);
+        let bands_hold = f.bands.is_some() && self.bands_metered >= BANDS_METER_FRAMES;
         self.exposure.encode(
             &self.queue,
             &mut encoder,
@@ -19770,7 +19818,7 @@ impl Backend {
                 // (a cut-out photo's empty background would raise it: the
                 // subject keeps the exposure the whole scene gave it;
                 // without HDR there is none to keep)
-                hold: (snapshot.is_some() || f.exposure_lock || f.cutout) && self.settings.hdr,
+                hold: (snapshot.is_some() || f.exposure_lock || f.cutout || bands_hold) && self.settings.hdr,
                 glow: self.glow_drawn,
             },
             &self.post_buffer,
@@ -19796,6 +19844,14 @@ impl Backend {
         // streaks would end at its seams); kept ready while the light is
         // merely out of view.
         let shafts = crate::sun_shafts::strength(f.sun_rays);
+        // With the distance bands on, the rays have their own brightness:
+        // drawn from the sky's light without Far's gain (the sky is always
+        // Far), times their own. Far's -2 stops left the glow under the
+        // mask's threshold and the rays went (demo sunset, 2026-12-10).
+        let (rays_gain, rays_sky) = match &f.bands {
+            Some(b) => (b.rays_gain.max(0.0), Vec3::ONE / b.far_gain.max(Vec3::splat(1e-3))),
+            None => (1.0, Vec3::ONE),
+        };
         let debug_view = f.debug_glow || f.debug.shadows || f.debug.ambient_occlusion;
         if shafts > 0.0 && !debug_view && !f.cutout && f.photo_tile == Mat4::IDENTITY {
             let post = crate::dof::PostInputs {
@@ -19809,7 +19865,16 @@ impl Backend {
             if ready
                 && let Some(sun) = crate::sun_shafts::sun_on_image(unjittered_vp, forward, f.sun_dir, f.sun_visible)
                 && let Some(s) = &self.sun_shafts
-                && let Some(bg) = s.encode(&self.device, &self.queue, &mut encoder, post_bg, post_depth, sun, shafts * sun.fade)
+                && let Some(bg) = s.encode(
+                    &self.device,
+                    &self.queue,
+                    &mut encoder,
+                    post_bg,
+                    post_depth,
+                    sun,
+                    shafts * sun.fade * rays_gain,
+                    rays_sky,
+                )
             {
                 post_bg = bg;
             }

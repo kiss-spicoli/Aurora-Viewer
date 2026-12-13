@@ -181,6 +181,7 @@ pub const COMMANDS: &[Command] = commands![
     "phototools", "camera-cog", "toolbar-command-phototools", true;
     "phototools_view", "video-filled", "toolbar-command-phototools-camera", false;
     "my_lights", "bulb-filled", "toolbar-command-my-lights", true;
+    "distance_bands", "stack-3-filled", "toolbar-command-distance-bands", true;
     "pose_stand", "man-filled", "toolbar-command-pose-stand", true;
     "conversation_log", "file-text-filled", "toolbar-command-conversation-log", true;
     "movelock", "lock-filled", "movelock-title", true;
