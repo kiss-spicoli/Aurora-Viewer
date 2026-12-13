@@ -10313,6 +10313,11 @@ pub fn projector_bench_done() -> bool {
         .is_some_and(|start| start.elapsed().as_secs() >= 50)
 }
 
+/// AURORA_DEMO_FOG_FREE's one placement of the camera (demo_fog.rs).
+pub fn fog_free_view() -> Option<(Vec3, Vec3)> {
+    fog::free_view()
+}
+
 /// Fixed framing of the #1494 offline fixture, or a repeatable camera sweep.
 pub fn projector_camera(frame: u64) -> Option<(Vec3, Vec3)> {
     // (AURORA_DEMO_FOG's camera, placed the same way)

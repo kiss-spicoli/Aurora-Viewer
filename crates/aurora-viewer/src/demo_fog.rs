@@ -38,6 +38,7 @@ use aurora_prim::params::{LL_PCODE_PATH_LINE, LL_PCODE_PROFILE_SQUARE};
 use aurora_prim::te::BLANK_TEXTURE;
 use aurora_prim::{ExtraParams, LightParams};
 use glam::{Quat, Vec3};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 /// Frame of the region answer (after the clouds' scenario's, never both).
@@ -172,8 +173,27 @@ fn swing_yaw(degrees: f32, frame: u64) -> f32 {
     degrees.to_radians() * (frame as f32 * std::f32::consts::PI / 100.0).sin()
 }
 
+/// `AURORA_DEMO_FOG_FREE=1`: to look around a scenario by hand. The interface
+/// stays, and the camera is placed once, then is the user's.
+fn free_look() -> bool {
+    static FREE: OnceLock<bool> = OnceLock::new();
+    *FREE.get_or_init(|| std::env::var("AURORA_DEMO_FOG_FREE").is_ok_and(|v| v.trim() == "1"))
+}
+
+/// The scenario's view to place the camera at, given once, in free look only.
+pub fn free_view() -> Option<(Vec3, Vec3)> {
+    static PLACED: AtomicBool = AtomicBool::new(false);
+    if !free_look() || PLACED.swap(true, Ordering::Relaxed) {
+        return None;
+    }
+    camera()
+}
+
 /// Where the camera stands and what it looks at at `frame`.
 pub fn camera_at(frame: u64) -> Option<(Vec3, Vec3)> {
+    if free_look() {
+        return None;
+    }
     let (eye, target) = camera()?;
     let yaw = swing_yaw(swing(), frame);
     let turned = Quat::from_rotation_z(yaw) * (target - eye);

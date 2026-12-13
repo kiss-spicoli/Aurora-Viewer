@@ -12919,6 +12919,15 @@ impl App {
                 self.camera.target = target;
                 self.interface.set_hidden(&self.egui_ctx, true);
             }
+            // AURORA_DEMO_FOG_FREE: the scenario's view once, then the user's
+            if self.demo
+                && matches!(self.screen, Screen::World)
+                && self.camera.initialized()
+                && let Some((eye, target)) = crate::demo::fog_free_view()
+            {
+                self.camera.set_view(eye, target, &mut self.world.agent, &self.settings.camera);
+                self.camera.snap();
+            }
             let at = self
                 .studio_photo_session
                 .as_ref()
