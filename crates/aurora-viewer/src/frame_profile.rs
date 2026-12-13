@@ -495,6 +495,13 @@ struct Period {
     /// g_weather in parts: shelter map, memories, wet ground, drops, fog,
     /// debris, deep snow's surface.
     gpu_weather: [f32; 7],
+    /// g_probe in parts: the probe's shadow map, the radiance face, the
+    /// irradiance face, the filtering.
+    gpu_probe: [f32; 4],
+    /// What the local probes' captures drew: draws, shadow map draws,
+    /// triangles; and the captures counted.
+    probe_counts: [u64; 3],
+    probe_captures: u32,
     gpu_frames: u32,
     /// The frames' whole GPU time, for the GPUs that time a frame but not
     /// its elements (Apple GPUs: renderer.rs `GpuTimer::marks`).
@@ -545,6 +552,8 @@ struct Period {
     outside_draws: u64,
     outside_ms: f32,
     outside_ms_max: f32,
+    /// The named steps of the main thread (`step`), totals.
+    steps: Vec<(&'static str, f32)>,
 }
 
 /// The windows outside in a summary, when one was drawn: draws per frame
@@ -586,6 +595,11 @@ pub struct FrameProfile {
     mark: &'static str,
     /// The frames that follow a click on the world (`click frames`).
     click: Option<ClickFrames>,
+    /// The last period's median frame (ms), what a `slow frame` is
+    /// measured against.
+    median: Option<f32>,
+    /// `slow frame` lines written this period.
+    slow_logged: u32,
 }
 
 /// AURORA_PROFILE: the frames from a click on the world to a few frames
@@ -609,6 +623,11 @@ impl Default for FrameProfile {
 
 impl FrameProfile {
     pub fn new(enabled: bool) -> Self {
+        // the named steps follow the summaries; a profile turned off and on
+        // again (Dev Toolbox P6) starts without the steps of the frames in
+        // between
+        COLLECTING.store(enabled, std::sync::atomic::Ordering::Relaxed);
+        STEPS.with_borrow_mut(Vec::clear);
         FrameProfile {
             enabled,
             live: false,
@@ -623,6 +642,8 @@ impl FrameProfile {
             settings: String::new(),
             mark: "",
             click: None,
+            median: None,
+            slow_logged: 0,
         }
     }
 
@@ -757,8 +778,22 @@ impl FrameProfile {
                 self.click = None;
             }
         }
+        let total: f32 = frame.iter().sum();
+        if self.enabled
+            && let Some(median) = self.median
+            && slow_frame_due(total, median, self.slow_logged)
+        {
+            self.slow_logged += 1;
+            let line = STEPS.with_borrow(|steps| slow_frame_text(&frame, &cycles, steps, median));
+            log::info!("slow frame: {line}");
+        }
         let p = &mut self.period;
         p.frames += 1;
+        STEPS.with_borrow_mut(|frame| {
+            for (name, ms) in frame.drain(..) {
+                add_step(&mut p.steps, name, ms);
+            }
+        });
         p.frame_ms.push(frame.iter().sum());
         add(&mut p.laps, &frame);
         add(&mut p.phases, &render.cpu_phases);
@@ -813,6 +848,15 @@ impl FrameProfile {
         }
         if let Some(w) = render.gpu_weather {
             add(&mut p.gpu_weather, &w);
+        }
+        if let Some(t) = render.gpu_probe {
+            add(&mut p.gpu_probe, &t.ms);
+        }
+        if let Some(c) = render.probe_counts {
+            p.probe_counts[0] += u64::from(c.draws);
+            p.probe_counts[1] += u64::from(c.shadow_draws);
+            p.probe_counts[2] += u64::from(c.triangles);
+            p.probe_captures += 1;
         }
         p.draws += render.draws as u64;
         p.blend_triangles += render.blend_triangles;
@@ -883,6 +927,8 @@ impl FrameProfile {
         self.started = Some(now);
         self.periods += 1;
         let mut p = std::mem::take(&mut self.period);
+        self.median = median(&p.frame_ms);
+        self.slow_logged = 0;
         self.averages = Some(Averages::of(&p, elapsed));
         if !self.enabled {
             return Some(String::new());
@@ -991,13 +1037,65 @@ const SLOW_FACTOR: f32 = 1.5;
 
 /// Number of frames over [`SLOW_FACTOR`] times the median frame time.
 fn slow_frames(frames: &[f32]) -> usize {
-    if frames.is_empty() {
+    let Some(median) = median(frames) else {
         return 0;
+    };
+    frames.iter().filter(|&&f| f > median * SLOW_FACTOR).count()
+}
+
+/// The median frame time (ms), none without frames.
+fn median(frames: &[f32]) -> Option<f32> {
+    if frames.is_empty() {
+        return None;
     }
     let mut v = frames.to_vec();
     v.sort_by(f32::total_cmp);
-    let median = v[v.len() / 2];
-    frames.iter().filter(|&&f| f > median * SLOW_FACTOR).count()
+    Some(v[v.len() / 2])
+}
+
+/// A frame this many times the last period's median or slower gets a
+/// `slow frame` line of its own: the steps of that frame alone, which the
+/// summary's averages over the second thin out.
+const SLOW_FRAME_FACTOR: f32 = 2.0;
+
+/// At most this many `slow frame` lines a period (a loading burst).
+const SLOW_FRAMES_LOGGED: u32 = 4;
+
+fn slow_frame_due(total: f32, median: f32, logged: u32) -> bool {
+    logged < SLOW_FRAMES_LOGGED && median > 0.0 && total >= median * SLOW_FRAME_FACTOR
+}
+
+/// The `slow frame` line: the frame's time, its laps of 1 ms or more, the
+/// time they spent off the processor (a lock, a file, a core taken:
+/// `off_cpu:`), and the frame's own named steps from 0.1 ms, longest
+/// first.
+fn slow_frame_text(frame: &[f32; LAPS], cycles: &[u64; LAPS], steps: &[(&str, f32)], median: f32) -> String {
+    let mut line = format!("{:.1} ms, median {median:.1} | laps:", frame.iter().sum::<f32>());
+    for (lap, ms) in Lap::ALL.iter().zip(frame) {
+        if *ms >= 1.0 {
+            let _ = write!(line, " {}={ms:.1}", lap.key());
+        }
+    }
+    let mut off = String::new();
+    for ((lap, ms), c) in Lap::ALL.iter().zip(frame).zip(cycles) {
+        let waited = thread_cpu::waited_ms(*ms, *c);
+        if waited >= 1.0 {
+            let _ = write!(off, " {}={waited:.1}", lap.key());
+        }
+    }
+    if !off.is_empty() {
+        let _ = write!(line, " | off_cpu:{off}");
+    }
+    let mut top: Vec<(&str, f32)> = steps.iter().copied().filter(|(_, ms)| *ms >= 0.1).collect();
+    top.sort_by(|a, b| b.1.total_cmp(&a.1));
+    line.push_str(" | steps:");
+    if top.is_empty() {
+        line.push_str(" -");
+    }
+    for (name, ms) in top.into_iter().take(STEPS_SHOWN) {
+        let _ = write!(line, " {name}={ms:.1}");
+    }
+    line
 }
 
 /// The frame times of the period by whole millisecond, the empty ones left
@@ -1149,6 +1247,21 @@ fn summary(p: &Period, elapsed: Duration) -> String {
     for (key, ms) in ["planar", "probe", "copy", "ssr"].iter().zip(p.gpu_effects) {
         let _ = write!(out, " g_{key}={:.3}", ms / gpu_n);
     }
+    // g_probe in parts; what a capture pass draws, on average
+    for (key, ms) in ["probe_shadow", "probe_radiance", "probe_irradiance", "probe_filter"]
+        .iter()
+        .zip(p.gpu_probe)
+    {
+        let _ = write!(out, " g_{key}={:.3}", ms / gpu_n);
+    }
+    let captures = p.probe_captures.max(1) as f32;
+    let _ = write!(
+        out,
+        " probe_draws={:.0} probe_shadow_draws={:.0} probe_tris_k={:.1}",
+        p.probe_counts[0] as f32 / captures,
+        p.probe_counts[1] as f32 / captures,
+        p.probe_counts[2] as f32 / captures / 1000.0
+    );
     // g_weather in parts
     for (key, ms) in ["shelter", "weather_memory", "wet_ground", "drops", "fog", "debris", "deep_snow"]
         .iter()
@@ -1242,6 +1355,29 @@ fn summary(p: &Period, elapsed: Duration) -> String {
         count(s[10]),
     );
     out.push_str(&memory_text(&p.memory, p.rebuilds));
+    out.push_str(&steps_text(&p.steps, n));
+    out
+}
+
+/// Named steps shown in a summary.
+const STEPS_SHOWN: usize = 24;
+
+/// The costliest named steps of the period (`step`), per frame, longest
+/// first: ` | steps: name=ms …`, `-` when none took 0.01 ms a frame.
+fn steps_text(steps: &[(&str, f32)], frames: f32) -> String {
+    let mut top: Vec<(&str, f32)> = steps
+        .iter()
+        .map(|(name, ms)| (*name, ms / frames))
+        .filter(|(_, ms)| *ms >= 0.01)
+        .collect();
+    top.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let mut out = String::from(" | steps:");
+    if top.is_empty() {
+        out.push_str(" -");
+    }
+    for (name, ms) in top.into_iter().take(STEPS_SHOWN) {
+        let _ = write!(out, " {name}={ms:.2}");
+    }
     out
 }
 
@@ -1263,6 +1399,68 @@ fn memory_text(m: &MemoryWork, rebuilds: u32) -> String {
     )
 }
 
+/// AURORA_PROFILE is set.
+fn profiling() -> bool {
+    static PROFILING: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *PROFILING.get_or_init(|| std::env::var_os("AURORA_PROFILE").is_some())
+}
+
+/// Whether the named steps are collected (`step`): while a frame profile
+/// logs its summaries, from AURORA_PROFILE or turned on later (Dev
+/// Toolbox P6), so that a summary's `steps:` is never empty for want of
+/// collecting them.
+static COLLECTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn collecting() -> bool {
+    COLLECTING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+thread_local! {
+    /// The named steps of the frame so far (`step`).
+    static STEPS: std::cell::RefCell<Vec<(&'static str, f32)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Add the time since `started` to the step `name` of this frame, while
+/// profiling: the summary lists the costliest steps of the main thread
+/// (`steps:`), finer than its parts (the windows' `timed!` calls, the
+/// pieces of the bars and of the name tags). Returns now, the start of
+/// the next step.
+pub fn step(name: &'static str, started: Instant) -> Instant {
+    // (nothing to read while not collecting: `started` stands for now)
+    if !collecting() {
+        return started;
+    }
+    let now = Instant::now();
+    let ms = (now - started).as_secs_f32() * 1000.0;
+    STEPS.with_borrow_mut(|steps| add_step(steps, name, ms));
+    now
+}
+
+/// A step timed until the end of its scope, while profiling: each turn of
+/// a loop adds to its step, whichever way it leaves the turn.
+pub struct Scope(Option<(&'static str, Instant)>);
+
+impl Scope {
+    pub fn new(name: &'static str) -> Self {
+        Scope(collecting().then(|| (name, Instant::now())))
+    }
+}
+
+impl Drop for Scope {
+    fn drop(&mut self) {
+        if let Some((name, started)) = self.0 {
+            step(name, started);
+        }
+    }
+}
+
+fn add_step(steps: &mut Vec<(&'static str, f32)>, name: &'static str, ms: f32) {
+    match steps.iter_mut().find(|(n, _)| *n == name) {
+        Some((_, total)) => *total += ms,
+        None => steps.push((name, ms)),
+    }
+}
+
 /// A step of the frame that takes this long is named in the log while
 /// profiling (AURORA_PROFILE): the laps say which part of the frame
 /// stalled, this line says which call.
@@ -1271,8 +1469,7 @@ pub const SLOW_STEP: Duration = Duration::from_millis(20);
 /// Log `name` when the step started at `started` took [`SLOW_STEP`] or
 /// more, while profiling.
 pub fn slow_step(name: &str, started: Instant) {
-    static PROFILING: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if !*PROFILING.get_or_init(|| std::env::var_os("AURORA_PROFILE").is_some()) {
+    if !profiling() {
         return;
     }
     let took = started.elapsed();
@@ -1682,5 +1879,48 @@ mod tests {
         p.end_frame(&RenderStats::default(), &SceneCounts::default(), &Parts::default());
         assert!(p.last.is_none());
         assert_eq!(p.period.frames, 0);
+    }
+
+    #[test]
+    fn a_new_profile_starts_without_the_steps_of_earlier_frames() {
+        STEPS.with_borrow_mut(|steps| add_step(steps, "before", 1.0));
+        let _profile = FrameProfile::new(true);
+        assert!(STEPS.with_borrow(Vec::is_empty));
+    }
+
+    #[test]
+    fn a_slow_frame_is_twice_the_median_a_few_times_a_period() {
+        assert!(slow_frame_due(14.0, 7.0, 0));
+        assert!(!slow_frame_due(13.9, 7.0, 0));
+        assert!(!slow_frame_due(30.0, 7.0, SLOW_FRAMES_LOGGED));
+        assert!(!slow_frame_due(30.0, 0.0, 0));
+    }
+
+    #[test]
+    fn a_slow_frame_line_names_its_laps_and_its_steps_longest_first() {
+        let mut frame = [0.0; LAPS];
+        frame[Lap::Ui as usize] = 21.0;
+        frame[Lap::Between as usize] = 0.5;
+        let steps = [("options_count", 2.0), ("options_page", 17.5), ("tiny", 0.05)];
+        let line = slow_frame_text(&frame, &[u64::MAX; LAPS], &steps, 6.9);
+        assert!(line.starts_with("21.5 ms, median 6.9 | laps: "), "{line}");
+        assert!(line.contains(&format!(" {}=21.0", Lap::Ui.key())), "{line}");
+        assert!(!line.contains("off_cpu"), "no wait while the thread ran: {line}");
+        assert!(line.ends_with(" | steps: options_page=17.5 options_count=2.0"), "{line}");
+        assert!(slow_frame_text(&[0.0; LAPS], &[0; LAPS], &[], 1.0).ends_with(" | steps: -"));
+    }
+
+    #[test]
+    fn the_summary_lists_the_costliest_steps_per_frame() {
+        let mut steps = Vec::new();
+        for (name, ms) in [("a", 0.5), ("b", 2.0), ("a", 0.5), ("tiny", 0.01)] {
+            add_step(&mut steps, name, ms);
+        }
+        assert_eq!(steps, [("a", 1.0), ("b", 2.0), ("tiny", 0.01)]);
+        // over 2 frames, longest first, under 0.01 ms a frame left out
+        assert_eq!(steps_text(&steps, 2.0), " | steps: b=1.00 a=0.50");
+        assert_eq!(steps_text(&[], 2.0), " | steps: -");
+        let many: Vec<(&str, f32)> = ["s"; STEPS_SHOWN + 6].iter().map(|n| (*n, 1.0)).collect();
+        assert_eq!(steps_text(&many, 1.0).matches("s=").count(), STEPS_SHOWN);
     }
 }
