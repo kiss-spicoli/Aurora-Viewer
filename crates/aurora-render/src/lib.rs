@@ -104,8 +104,8 @@ pub fn dlss_fg_wanted(setting: bool) -> bool {
     dlss::fg_wanted(setting)
 }
 pub use device_lost::{
-    GPU_WORK_NONE, GPU_WORK_VERDICTS, in_guarded_drop, in_guarded_poll, in_guarded_start, in_guarded_ui_upload, is_drop_loss_panic,
-    is_loss_panic, is_poll_loss_panic, is_start_loss_panic, loss_details, start_guarded,
+    GPU_WORK_NONE, GPU_WORK_VERDICTS, ever_lost, in_guarded_drop, in_guarded_poll, in_guarded_start, in_guarded_ui_upload,
+    is_drop_loss_panic, is_loss_panic, is_poll_loss_panic, is_start_loss_panic, loss_details, start_guarded,
 };
 mod dof;
 mod drawn_pick;
@@ -125,6 +125,7 @@ mod fsr;
 pub mod gi;
 pub mod gpu_alloc;
 pub mod gpu_cull;
+pub mod gpu_outside;
 mod gtao;
 mod helpers;
 mod histogram;
@@ -203,6 +204,7 @@ mod ui_blur;
 mod ui_frame;
 mod ui_glass;
 pub mod ui_kept;
+mod ui_textures;
 mod ui_world;
 pub mod upload;
 mod vr_control;
