@@ -1987,6 +1987,30 @@ fn fog_cover(p: vec3<f32>) -> f32 {
     return (fog_sheltered(cam) + fog_sheltered(mix(cam, p, 0.5)) + fog_sheltered(p)) / 3.0;
 }
 
+// The volume read smoothly across its columns: a cubic B-spline in xy (four
+// bilinear reads), linear in depth. A column is some 16 pixels wide, and read
+// bilinearly a lamp's beam edge came out in steps of that size.
+fn fog_volume_smooth(at: vec3<f32>) -> vec4<f32> {
+    let size = vec2<f32>(textureDimensions(fog_volume).xy);
+    let p = at.xy * size - 0.5;
+    let i = floor(p);
+    let f = p - i;
+    let f2 = f * f;
+    let f3 = f2 * f;
+    let w0 = (1.0 - 3.0 * f + 3.0 * f2 - f3) / 6.0;
+    let w1 = (4.0 - 6.0 * f2 + 3.0 * f3) / 6.0;
+    let w3 = f3 / 6.0;
+    let g1 = 1.0 - w0 - w1;
+    let g0 = w0 + w1;
+    let a = (i - 0.5 + w1 / g0) / size;
+    let b = (i + 1.5 + w3 / g1) / size;
+    let low = textureSampleLevel(fog_volume, lin_clamp, vec3<f32>(a.x, a.y, at.z), 0.0) * g0.x
+        + textureSampleLevel(fog_volume, lin_clamp, vec3<f32>(b.x, a.y, at.z), 0.0) * g1.x;
+    let high = textureSampleLevel(fog_volume, lin_clamp, vec3<f32>(a.x, b.y, at.z), 0.0) * g0.x
+        + textureSampleLevel(fog_volume, lin_clamp, vec3<f32>(b.x, b.y, at.z), 0.0) * g1.x;
+    return low * g0.y + high * g1.y;
+}
+
 // Where the volume holds a point: its uvw (w the slice coordinate), and
 // whether it is past the volume's far end (w > 1).
 fn fog_volume_uvw(world_pos: vec3<f32>) -> vec3<f32> {
@@ -2043,7 +2067,7 @@ fn weather_fog(col_in: vec3<f32>, world_pos: vec3<f32>) -> vec3<f32> {
     let pixel = uvw.xy * frame.screen.xy + vec2<f32>(f32((frame.anim_clock.x / 16u) % 64u) * 5.588238);
     let k = uvw.z * slices + fog_ign(pixel) - 0.5;
     let at = vec3<f32>(clamp(uvw.xy, vec2<f32>(0.0), vec2<f32>(1.0)), clamp((k - 0.5) / slices, 0.5 / slices, 1.0 - 0.5 / slices));
-    var v = textureSampleLevel(fog_volume, lin_clamp, at, 0.0);
+    var v = fog_volume_smooth(at);
     if (k < 1.0) { v = mix(vec4<f32>(0.0, 0.0, 0.0, 1.0), v, max(k, 0.0)); }
     if (uvw.z <= 1.0) {
         // a surface seen from sealed air through sealed air (a closed room's

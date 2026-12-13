@@ -465,7 +465,7 @@ fn fog_sky(pos: vec4<f32>) -> vec4<f32> {
         return vec4<f32>(fog_light(dir, 0.0) * (1.0 - t), t);
     }
     let slices = frame.fog_look[2].z;
-    let v = textureSampleLevel(fog_volume, lin_clamp, vec3<f32>(uv, 1.0 - 0.5 / slices), 0.0);
+    let v = fog_volume_smooth(vec3<f32>(uv, 1.0 - 0.5 / slices));
     let reach = frame.fog_look[2].y / max(dot(dir, frame.fog_look[3].yzw), 1e-3);
     let start = cam + dir * reach;
     let len = max(FOG_SKY_REACH - reach, 0.0);
