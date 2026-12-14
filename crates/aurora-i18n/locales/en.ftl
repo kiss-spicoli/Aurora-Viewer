@@ -9119,6 +9119,7 @@ photo-vf-destination-tip = Destination: disk, inventory or profile feed (a click
 photo-vf-quality-tip = Photo quality: everything at its best for the photo (a click to switch)
 photo-vf-hud-tip = HUDs on screen and on the photo (a click to switch)
 photo-vf-poser-tip = Poser: pose the avatar without leaving the viewfinder
+photo-vf-my-lights-tip = My Lights: light the shot without leaving the viewfinder
 photo-vf-time-tip = Time of day for the photo: a click for the next
 photo-vf-dof-off-tip = Depth of field is off: a click enables it
 photo-vf-dof-on = Depth of field on

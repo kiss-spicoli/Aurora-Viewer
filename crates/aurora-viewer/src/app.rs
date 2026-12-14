@@ -223,6 +223,7 @@ mod bridge;
 mod busy_pause;
 mod gaming_mode;
 mod movelock;
+mod my_lights;
 mod object_export;
 mod particle_editor;
 mod portals;
@@ -20892,6 +20893,8 @@ impl App {
                         self.flush_build();
                     }
                     self.photo_ui(&ctx, &p, projector, renderer);
+                    // My Lights stays over it too: the shot lit as it is framed
+                    self.my_lights_over_photo(&ctx, &p, projector);
                     // the poser stays over it (#1389): pose, then shoot
                     if self.ik_editor.open && self.ik_editor.posing() {
                         // no bars here: its room is the whole window, as
@@ -21110,47 +21113,7 @@ impl App {
                     ui::beacons::draw_guides(&ctx, &p, &self.world, projector, &self.scene.light_boxes, &self.settings.beacons);
                     ui::portals::labels(&ctx, &p, &self.world, projector);
                     self.director_world(&ctx, &p, projector);
-                    // My Lights' beacons and the handles of the light edited
-                    let now = std::time::Instant::now();
-                    if let Some(switch) = self.my_lights_ui.take_switch() {
-                        // where every light and joint is now: a switch keeps its light's place
-                        let poses = self.scene.my_light_poses(&self.world, now, true);
-                        let agent = self.world.agent_id;
-                        let joints: Vec<_> = crate::world::my_lights::FOLLOW_JOINTS
-                            .iter()
-                            .filter_map(|name| {
-                                self.scene
-                                    .joint_frame(&self.world, &agent, name, now)
-                                    .map(|(at, turn)| (*name, at, turn))
-                            })
-                            .collect();
-                        crate::ui::my_lights::apply_switch(&mut self.world, switch, &poses, &joints);
-                    }
-                    // every light, lit or not: one switched off keeps a beacon
-                    let poses = self.scene.my_light_poses(&self.world, now, true);
-                    // Look at: the camera goes to the light, as the context
-                    // menu's Zoom goes to an object (Camera::zoom_to)
-                    if let Some(id) = self.my_lights_ui.take_look_at()
-                        && let Some(pose) = poses
-                            .iter()
-                            .find(|pose| self.world.my_lights.lights.lights.get(pose.index).is_some_and(|l| l.id == id))
-                    {
-                        self.camera
-                            .zoom_to(pose.position, None, &mut self.world.agent, &self.settings.camera);
-                    }
-                    self.my_lights_ui.world(
-                        &ctx,
-                        &p,
-                        projector,
-                        self.camera.position,
-                        &mut self.world,
-                        &poses,
-                        &mut self.panels.my_lights,
-                        crate::ui::my_lights::View {
-                            interface_hidden: self.interface.hidden || self.interface.ui_off,
-                            minimized: ui::widgets::floater_minimized(&ctx, crate::ui::my_lights::WINDOW),
-                        },
-                    );
+                    self.my_lights_world(&ctx, &p, projector, true);
                 }
                 if !bare {
                     self.build.draw_world_guides(
@@ -24229,24 +24192,7 @@ impl App {
                 if self.settings.region_tracker_sort != tracker_sort {
                     self.settings.save();
                 }
-                let camera_spot = ui::my_lights::CameraSpot {
-                    eye: self.camera.position,
-                    focus: Some(self.camera.target),
-                };
-                self.my_lights_ui.show(
-                    &ctx,
-                    &p,
-                    &mut self.world,
-                    &mut self.panels.my_lights,
-                    &camera_spot,
-                    &self.ui_images,
-                    self.settings.local_light_count as usize,
-                );
-                if self.my_lights_ui.take_light_preferences() {
-                    ui::widgets::open_floater(&ctx, ui::options::WINDOW, &mut self.panels.settings);
-                    self.options_ui.open_lights();
-                }
-                self.world.my_lights.save_changes();
+                self.my_lights_window(&ctx, &p);
                 let draw_distance = self.settings.draw_distance;
                 let demo = self.demo_bands.is_some();
                 let bands = self.demo_bands.as_mut().unwrap_or(&mut self.settings.distance_bands);

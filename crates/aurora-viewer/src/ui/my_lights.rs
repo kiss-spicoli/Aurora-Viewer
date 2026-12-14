@@ -112,6 +112,13 @@ pub struct MyLightsUi {
     max_nearby: usize,
     /// Images the window shows, for the app to fetch.
     pub wanted_images: std::collections::HashSet<Uuid>,
+    /// Over the full-frame photo view: the window and its picker above the
+    /// overlay's controls, as the poser (`ik_edit::Editor::over_viewfinder`),
+    /// and no button to Preferences, which that view does not draw.
+    pub over_viewfinder: bool,
+    /// The last egui pass that drew something Escape ends here: the handles
+    /// or a question (`holds_escape`).
+    escape_pass: Option<u64>,
 }
 
 /// Where a light is, for the list: here, away in a region not loaded, or
@@ -275,6 +282,7 @@ impl MyLightsUi {
         max_nearby: usize,
     ) {
         self.max_nearby = max_nearby;
+        self.picker.over_viewfinder = self.over_viewfinder;
         self.pick_texture(ctx, p, world, images);
         if self.region != world.main_region {
             self.region = world.main_region;
@@ -287,6 +295,9 @@ impl MyLightsUi {
         let pos = egui::Pos2::new((screen.width() - 480.0 - 24.0).max(0.0), 90.0);
         let mut floater = Floater::new(WINDOW, aurora_i18n::tr!("my-lights-title"), pos, Vec2::new(480.0, 640.0));
         floater.min_size = Vec2::new(380.0, 320.0);
+        if self.over_viewfinder {
+            floater.order = egui::Order::Foreground;
+        }
         floater.show(ctx, p, open, |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 self.header(ui, p, world);
@@ -297,6 +308,18 @@ impl MyLightsUi {
             });
         });
         self.dialogs(ctx, p, world);
+    }
+
+    /// Whether Escape is My Lights' own now: a light's handles or a
+    /// question are on screen, and Escape ends those, not the photo mode.
+    pub fn holds_escape(&self, ctx: &egui::Context) -> bool {
+        let now = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
+        self.escape_pass.is_some_and(|drawn| now <= drawn + 1)
+    }
+
+    /// Something Escape ends is drawn in this pass.
+    fn takes_escape(&mut self, ctx: &egui::Context) {
+        self.escape_pass = Some(ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT));
     }
 
     /// The light whose place the camera should go and look at, once.
@@ -359,16 +382,17 @@ impl MyLightsUi {
                 widgets::switch_labeled(ui, p, &mut set.beacons, aurora_i18n::tr!("my-lights-beacons"))
                     .on_hover_text(aurora_i18n::tr!("my-lights-beacons-help"));
             });
-            if widgets::action_button(
-                &mut cols[1],
-                p,
-                "adjustments-filled",
-                aurora_i18n::tr!("my-lights-light-preferences"),
-                ActionKind::Flat,
-                Vec2::new(0.0, 24.0),
-            )
-            .on_hover_text(aurora_i18n::tr!("my-lights-light-preferences-help"))
-            .clicked()
+            if !self.over_viewfinder
+                && widgets::action_button(
+                    &mut cols[1],
+                    p,
+                    "adjustments-filled",
+                    aurora_i18n::tr!("my-lights-light-preferences"),
+                    ActionKind::Flat,
+                    Vec2::new(0.0, 24.0),
+                )
+                .on_hover_text(aurora_i18n::tr!("my-lights-light-preferences-help"))
+                .clicked()
             {
                 self.light_preferences = true;
             }
@@ -659,6 +683,7 @@ impl MyLightsUi {
             Confirm::ClearHere => aurora_i18n::tr!("my-lights-confirm-clear-here").to_owned(),
             Confirm::ClearAway => aurora_i18n::tr!("my-lights-confirm-clear-away").to_owned(),
         };
+        self.takes_escape(ctx);
         let mut answer = None;
         let modal = widgets::Modal::new(egui::Id::unique("my_lights_confirm")).show(ctx, |ui| {
             ui.set_width(360.0);
@@ -1054,6 +1079,53 @@ mod tests {
         let texts = draw(&mut window, &mut world);
         assert!(has(&texts, &aurora_i18n::tr!("my-lights-confirm-delete", name = "Floor")));
         assert_eq!(world.my_lights.lights.lights.len(), 3);
+    }
+
+    /// Over the full-frame photo view there is no button to Preferences, which
+    /// is not drawn there, and Escape is the window's only while it asks.
+    #[test]
+    fn over_the_photo_view_preferences_are_left_out_and_a_question_holds_escape() {
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let key = MyLight::default();
+        let key_id = key.id;
+        world.my_lights.lights.lights = vec![key];
+        let p = crate::theme::Theme::default().palette();
+        let camera = CameraSpot {
+            eye: Vec3::ZERO,
+            focus: None,
+        };
+        let mut frames = crate::ui::widgets::elide_tests::Frames::new();
+        let mut window = MyLightsUi::default();
+        let mut held = false;
+        let mut draw = |window: &mut MyLightsUi, world: &mut World, held: &mut bool| {
+            let mut texts = Vec::new();
+            for _ in 0..30 {
+                texts = frames.run(Vec::new(), |ui| {
+                    window.show(ui.ctx(), &p, world, &mut true, &camera, &Default::default(), 8);
+                    *held = window.holds_escape(ui.ctx());
+                });
+            }
+            texts.into_iter().map(|t| t.source).collect::<Vec<_>>()
+        };
+        let preferences = aurora_i18n::tr!("my-lights-light-preferences");
+        let shows = |texts: &[String]| texts.iter().any(|t| t.contains(preferences));
+
+        let texts = draw(&mut window, &mut world, &mut held);
+        assert!(shows(&texts), "{texts:?}");
+        assert!(!held);
+
+        window.over_viewfinder = true;
+        let texts = draw(&mut window, &mut world, &mut held);
+        assert!(!shows(&texts), "{texts:?}");
+        assert!(!held);
+
+        window.confirm = Some(Confirm::Delete(key_id));
+        draw(&mut window, &mut world, &mut held);
+        assert!(held);
+
+        window.confirm = None;
+        draw(&mut window, &mut world, &mut held);
+        assert!(!held);
     }
 
     #[test]

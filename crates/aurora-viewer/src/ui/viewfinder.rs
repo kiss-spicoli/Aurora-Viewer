@@ -178,6 +178,8 @@ pub struct Frame<'a> {
     pub preset_object: Option<String>,
     /// The poser's window shows over the viewfinder.
     pub posing: bool,
+    /// The My Lights window is open.
+    pub my_lights: bool,
     /// The session's photos (`ui::photo_reel`).
     pub reel: &'a crate::ui::photo_reel::ReelView<'a>,
 }
@@ -216,6 +218,8 @@ pub enum Out {
     Preset(Preset),
     /// The poser's window opened or closed (#1389).
     Poser,
+    /// The My Lights window opened or closed.
+    MyLights,
     /// The reel's stack or quick view.
     Reel(crate::ui::photo_reel::ReelAction),
     /// Out of the photo mode.
@@ -1765,6 +1769,16 @@ impl Viewfinder {
                     // the avatar without leaving the shot
                     if dock_button(ui, p, Face::Icon("wand"), aurora_i18n::tr!("photo-vf-poser-tip"), f.posing) {
                         out.push(Out::Poser);
+                    }
+                    // the toolbar's My Lights too: light the shot as it is framed
+                    if dock_button(
+                        ui,
+                        p,
+                        Face::Icon("bulb-filled"),
+                        aurora_i18n::tr!("photo-vf-my-lights-tip"),
+                        f.my_lights,
+                    ) {
+                        out.push(Out::MyLights);
                     }
                     if dock_button(ui, p, Face::Text("?"), aurora_i18n::tr!("photo-vf-help-tip"), self.help) {
                         self.help = !self.help;

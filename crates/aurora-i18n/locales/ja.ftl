@@ -9011,6 +9011,7 @@ photo-vf-destination-tip = 保存先：ディスク、インベントリ、プ�
 photo-vf-quality-tip = 写真品質：写真のためにすべてを最高に（クリックで切り替え）
 photo-vf-hud-tip = 画面上と写真のＨＵＤ（クリックで切り替え）
 photo-vf-poser-tip = ポーザー：構図を保ったままアバターにポーズを付けます
+photo-vf-my-lights-tip = マイライト：構図を保ったまま撮影用の照明を調整します
 photo-vf-time-tip = 写真の時刻：クリックで次へ
 photo-vf-dof-off-tip = 被写界深度はオフです：クリックでオンにします
 photo-vf-dof-on = 被写界深度オン
