@@ -88,6 +88,9 @@ const FOG_SPOT_GAIN: f32 = 8.0;
 // How far from a lamp its glow in the fog has fallen to a quarter (m).
 const FOG_LIGHT_CORE: f32 = 2.5;
 const FOG_SPOT_CORE: f32 = 1.7;
+// The falloff at which a lamp's glow has the strength above: a new light's
+// 0.75, halved as every light's is on its way here.
+const FOG_LIGHT_FALLOFF: f32 = 0.375;
 // The least fog a lamp lights by night (1/m, at the ground): thinner fog
 // than this still shows its halo.
 const FOG_LIGHT_FLOOR: f32 = 0.03;
@@ -97,14 +100,15 @@ const FOG_LIGHT_EVEN: f32 = 0.5;
 
 // A local light's fall-off in the fog, `d` from it: an inverse square past
 // `core`, steeper than on surfaces so that the glow stays around the lamp,
-// down to none at its radius. (The light's own fall-off setting shapes its
-// light on surfaces only.)
-fn fog_light_fall(d: f32, radius: f32, core: f32) -> f32 {
+// down to none at its radius. The light's own falloff weakens it as on
+// surfaces (`ll_light_atten`: by (1 + falloff) squared, its reach the same).
+fn fog_light_fall(d: f32, radius: f32, core: f32, falloff: f32) -> f32 {
     let x = d / radius;
     let window = clamp(1.0 - x * x * x * x, 0.0, 1.0);
     let r = d / core;
     let near = 1.0 + r * r;
-    return 2.0 * window * window / (near * near);
+    let weak = (1.0 + FOG_LIGHT_FALLOFF) / (1.0 + max(falloff, 0.0));
+    return 2.0 * weak * weak * window * window / (near * near);
 }
 
 // A local light's phase: part even, part Henyey-Greenstein's.
@@ -306,7 +310,7 @@ fn fog_local_light(p: vec3<f32>, dir: vec3<f32>, frag: vec2<f32>, g: f32) -> vec
         let to = lt.pos_radius.xyz - p;
         let d = length(to);
         if (d >= lt.pos_radius.w || d < 1e-3) { continue; }
-        let atten = fog_light_fall(d, lt.pos_radius.w, FOG_LIGHT_CORE);
+        let atten = fog_light_fall(d, lt.pos_radius.w, FOG_LIGHT_CORE, lt.color_falloff.w);
         let lit = lt.color_falloff.rgb * atten * fog_light_phase(dot(to / d, dir), g);
         // (too faint to show: no walk through the walls)
         if (max(max(lit.r, lit.g), lit.b) < 1e-3) { continue; }
@@ -327,7 +331,7 @@ fn fog_local_light(p: vec3<f32>, dir: vec3<f32>, frag: vec2<f32>, g: f32) -> vec
         let uv = tc.xy / tc.w;
         let edge = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
         if (edge <= 0.0) { continue; }
-        let atten = FOG_SPOT_GAIN * fog_light_fall(d, lt.pos_radius.w, FOG_SPOT_CORE) * smoothstep(0.0, 0.15, edge);
+        let atten = FOG_SPOT_GAIN * fog_light_fall(d, lt.pos_radius.w, FOG_SPOT_CORE, lt.color_falloff.w) * smoothstep(0.0, 0.15, edge);
         let lit = lt.color_falloff.rgb * atten * fog_light_phase(dot(to / d, dir), g);
         if (max(max(lit.r, lit.g), lit.b) < 1e-3) { continue; }
         sum += lit * fog_light_seen(p, lt.pos_radius.xyz);
