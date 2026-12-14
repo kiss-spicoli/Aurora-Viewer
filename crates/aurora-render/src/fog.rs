@@ -516,7 +516,27 @@ pub struct Fog {
 
 /// The fog's module: common and fog.wgsl.
 pub(crate) fn shader_source() -> String {
-    format!("{}\n{}", crate::common_shader_source(), include_str!("shaders/fog.wgsl"))
+    format!("{}\n{}", crate::common_shader_source(), fog_wgsl())
+}
+
+/// fog.wgsl. In demo mode, `AURORA_DEMO_FOG_SHADER=<file>` takes that file in
+/// its place, to try the fog's lighting without a build.
+fn fog_wgsl() -> std::borrow::Cow<'static, str> {
+    let built_in = include_str!("shaders/fog.wgsl");
+    let path = std::env::var_os("AURORA_DEMO").and_then(|_| std::env::var_os("AURORA_DEMO_FOG_SHADER"));
+    let Some(path) = path else {
+        return built_in.into();
+    };
+    match std::fs::read_to_string(&path) {
+        Ok(source) => {
+            log::info!("fog shader from {}", path.to_string_lossy());
+            source.into()
+        }
+        Err(e) => {
+            log::warn!("fog shader {}: {e}", path.to_string_lossy());
+            built_in.into()
+        }
+    }
 }
 
 impl Fog {
