@@ -74,11 +74,38 @@ const FOG_FLOW_REACH: f32 = 3.0;
 // The noise's tile (m): the base octave spans it (fog.rs NOISE_PERIOD).
 const FOG_NOISE_PERIOD: f32 = 96.0;
 // The local lights' scattering, against the sun's: a lamp lights the fog
-// all around it, not only toward a camera that looks into it.
-const FOG_LIGHT_GAIN: f32 = 2.5;
+// all around it, not only toward a camera that looks into it. By night,
+// when a lamp's halo and a spotlight's cone are what the fog shows; by day
+// the sky outshines them, and the night's strength washed the scene out.
+const FOG_LIGHT_GAIN: f32 = 20.0;
+const FOG_LIGHT_DAY_GAIN: f32 = 2.5;
+// The sky's light (its luminance) from which it is day for the lamps, fully
+// night below the first.
+const FOG_NIGHT_SKY: vec2<f32> = vec2<f32>(0.05, 0.25);
+// A spotlight's light in the fog, against a point light's: its cone is
+// narrow and seen from the side.
+const FOG_SPOT_GAIN: f32 = 8.0;
+// How far from a lamp its glow in the fog has fallen to a quarter (m).
+const FOG_LIGHT_CORE: f32 = 2.5;
+const FOG_SPOT_CORE: f32 = 1.7;
+// The least fog a lamp lights by night (1/m, at the ground): thinner fog
+// than this still shows its halo.
+const FOG_LIGHT_FLOOR: f32 = 0.03;
 // The share of the local lights' scattering that goes every way (a halo
 // seen from the side), the rest leaning as the sun's.
 const FOG_LIGHT_EVEN: f32 = 0.5;
+
+// A local light's fall-off in the fog, `d` from it: an inverse square past
+// `core`, steeper than on surfaces so that the glow stays around the lamp,
+// down to none at its radius. (The light's own fall-off setting shapes its
+// light on surfaces only.)
+fn fog_light_fall(d: f32, radius: f32, core: f32) -> f32 {
+    let x = d / radius;
+    let window = clamp(1.0 - x * x * x * x, 0.0, 1.0);
+    let r = d / core;
+    let near = 1.0 + r * r;
+    return 2.0 * window * window / (near * near);
+}
 
 // A local light's phase: part even, part Henyey-Greenstein's.
 fn fog_light_phase(c: f32, g: f32) -> f32 {
@@ -213,12 +240,17 @@ fn fog_density(p: vec3<f32>, open: f32, footprint: f32) -> f32 {
 
 // The walls stop a local light's light in the fog: the way from `p` to the
 // light at `l`, walked through the coarse walls (`fog_walls`, 1 m cells) in
-// steps shorter than one, up to a metre short of the light (its own prim, a
-// lamp's shade, is a wall of the grid too). 0 when an opaque wall stands
-// between them; 1 past the grid (no walls known there) or with none.
+// steps shorter than one, up to a metre short of the light and never in the
+// cells around it (its own prim, a lamp's shade, is a wall of the grid too:
+// samples that reached it drew rings around the lamp). Where in the step the
+// samples start changes with the froxel and the frame, the history averaging
+// them. 0 when an opaque wall stands between them; 1 past the grid (no walls
+// known there) or with none.
 const FOG_WALL_STEP: f32 = 0.9;
 const FOG_WALL_STEPS: i32 = 12;
 const FOG_LIGHT_CLEAR: f32 = 1.0;
+// The half-side of the box around a light whose cells are not its walls (m).
+const FOG_LIGHT_OWN: f32 = 0.3;
 
 fn fog_light_seen(p: vec3<f32>, l: vec3<f32>) -> f32 {
     let cell = fp.flow.w * 2.0;
@@ -229,11 +261,17 @@ fn fog_light_seen(p: vec3<f32>, l: vec3<f32>) -> f32 {
     if (reach <= FOG_WALL_STEP * 0.5) { return 1.0; }
     let dims = vec3<i32>(fp.flow_dims.xyz / 2u);
     let step = to / d * FOG_WALL_STEP;
-    var q = p + step * 0.5;
+    // (a photo: the middle of the step, as its froxels' own points)
+    let jit = select(fract(fp.forward.w + fog_ign(p.xy * 37.0 + vec2<f32>(p.z * 11.0))), 0.5, fp.look.z > 0.5);
+    var q = p + step * jit;
+    let own_lo = vec3<i32>(floor((l - vec3<f32>(FOG_LIGHT_OWN) - fp.flow.xyz) / cell));
+    let own_hi = vec3<i32>(floor((l + vec3<f32>(FOG_LIGHT_OWN) - fp.flow.xyz) / cell));
     let n = min(i32(ceil(reach / FOG_WALL_STEP)), FOG_WALL_STEPS);
     for (var k = 0; k < n; k++) {
         let c = vec3<i32>(floor((q - fp.flow.xyz) / cell));
-        if (all(c >= vec3<i32>(0)) && all(c < dims) && textureLoad(fog_walls, c, 0).x != 0u) {
+        if ((f32(k) + jit) * FOG_WALL_STEP > reach) { break; }
+        let own = all(c >= own_lo) && all(c <= own_hi);
+        if (!own && all(c >= vec3<i32>(0)) && all(c < dims) && textureLoad(fog_walls, c, 0).x != 0u) {
             return 0.0;
         }
         q += step;
@@ -268,7 +306,7 @@ fn fog_local_light(p: vec3<f32>, dir: vec3<f32>, frag: vec2<f32>, g: f32) -> vec
         let to = lt.pos_radius.xyz - p;
         let d = length(to);
         if (d >= lt.pos_radius.w || d < 1e-3) { continue; }
-        let atten = ll_light_atten(d / lt.pos_radius.w, lt.color_falloff.w);
+        let atten = fog_light_fall(d, lt.pos_radius.w, FOG_LIGHT_CORE);
         let lit = lt.color_falloff.rgb * atten * fog_light_phase(dot(to / d, dir), g);
         // (too faint to show: no walk through the walls)
         if (max(max(lit.r, lit.g), lit.b) < 1e-3) { continue; }
@@ -289,7 +327,7 @@ fn fog_local_light(p: vec3<f32>, dir: vec3<f32>, frag: vec2<f32>, g: f32) -> vec
         let uv = tc.xy / tc.w;
         let edge = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
         if (edge <= 0.0) { continue; }
-        let atten = ll_light_atten(d / lt.pos_radius.w, lt.color_falloff.w) * smoothstep(0.0, 0.15, edge);
+        let atten = FOG_SPOT_GAIN * fog_light_fall(d, lt.pos_radius.w, FOG_SPOT_CORE) * smoothstep(0.0, 0.15, edge);
         let lit = lt.color_falloff.rgb * atten * fog_light_phase(dot(to / d, dir), g);
         if (max(max(lit.r, lit.g), lit.b) < 1e-3) { continue; }
         sum += lit * fog_light_seen(p, lt.pos_radius.xyz);
@@ -340,11 +378,15 @@ fn inject(@builtin(global_invocation_id) id: vec3<u32>) {
         let g = frame.fog_look[1].w;
         let sky = fog_sky_light() * mix(FOG_SHELTERED_SKY, 1.0, open);
         let sun = fog_sun(p - cam) * fog_phase(dot(dir, frame.sun_dir.xyz), g) * fog_sun_shadow(p, dist);
-        var light = sky + sun;
+        var light = sigma * (sky + sun);
         if (fp.look.y > 0.5) {
-            light += fog_local_light(p, dir, uv * frame.screen.xy, g);
+            let sky_luminance = dot(fog_sky_light(), vec3<f32>(0.2126, 0.7152, 0.0722));
+            let night = 1.0 - smoothstep(FOG_NIGHT_SKY.x, FOG_NIGHT_SKY.y, sky_luminance);
+            let strength = mix(FOG_LIGHT_DAY_GAIN / FOG_LIGHT_GAIN, 1.0, night);
+            let lit_fog = max(sigma, FOG_LIGHT_FLOOR * open * night);
+            light += lit_fog * strength * fog_local_light(p, dir, uv * frame.screen.xy, g);
         }
-        scatter = sigma * frame.fog_look[1].rgb * light;
+        scatter = frame.fog_look[1].rgb * light;
     }
     var now = vec4<f32>(scatter, sigma);
 
