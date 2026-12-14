@@ -111,9 +111,10 @@ the toolbar button brings it to the front.
 **The selected light**
 
 - **Name** and **Color**.
-- **Intensity** goes from 0 to 4. The first half of the slider covers the brightness an ordinary
-  prim light can reach. The second half goes up to four times brighter, which helps for a strong key
-  light or to light a large space.
+- **Intensity** goes from -1 to 4. Below 0 the light takes light away. Up to 1 is the brightness an
+  ordinary prim light can reach, and beyond that it goes up to four times brighter, which helps for a
+  strong key light or to light a large space. On the slider, the first fifth covers -1 to 0 and the
+  next two fifths cover 0 to 1.
 - **Radius** is how far the light reaches, up to 20 m.
 - **Softness** sets how gradually the light fades toward the edge of its reach. A low value gives a
   hard edge; a high value gives a gentle fade.
@@ -193,7 +194,6 @@ it, so you can light by eye, then take the photo.
 These items are on the list but not built:
 
 - Saved lighting presets, and "rigs" (groups of lights switched together)
-- A "dark" spot that takes light away
 - A visible glow on a light that stands in for a lamp
 - Grid snapping, and a position readout on the handles
 
@@ -203,6 +203,7 @@ These items are on the list but not built:
   [AyaneStorm](https://github.com/AyaneStorm/ayanestorm) and extended by Kissmy Spicoli in
   [KStorm](https://github.com/kiss-spicoli/KStorm) with spots, fixed placement, boost,
   fixed aim and rigs.
+- **Distance Bands** follows KStorm's feature of the same name, written by Kissmy Spicoli.
 - This build is based on [Aurora Viewer](https://github.com/Aurora-Viewer/Aurora-Viewer).
   Full copyright and licence notices are in
   [NOTICE.md](https://github.com/kiss-spicoli/Aurora-Viewer/blob/@TAG@/NOTICE.md).
