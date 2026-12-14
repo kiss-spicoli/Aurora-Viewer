@@ -1115,6 +1115,7 @@ impl App {
             presets: &self.settings.camera_shots,
             preset_object,
             posing: self.ik_editor.open && self.ik_editor.posing(),
+            my_lights: self.panels.my_lights,
             reel: &reel,
         };
         // the demo aims at the own avatar's face, then shoots
@@ -1177,6 +1178,9 @@ impl App {
                         let window = self.ik_editor.poser_window(&self.settings.poser);
                         crate::ui::widgets::open_floater(ctx, window, &mut self.ik_editor.open);
                     }
+                }
+                Out::MyLights => {
+                    crate::ui::widgets::toggle_floater_or_front(ctx, crate::ui::my_lights::WINDOW, &mut self.panels.my_lights);
                 }
                 Out::Reel(a) => self.photo_reel_action(a, renderer),
                 Out::Exit => self.panels.snapshot = false,

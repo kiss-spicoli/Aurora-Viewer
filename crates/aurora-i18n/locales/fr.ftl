@@ -9108,6 +9108,7 @@ photo-vf-destination-tip = Destination : disque, inventaire ou profil (un clic p
 photo-vf-quality-tip = Qualité photo : tout au mieux pour la photo (un clic pour basculer)
 photo-vf-hud-tip = Les HUD à l'écran et sur la photo (un clic pour basculer)
 photo-vf-poser-tip = Poseur : poser l'avatar sans quitter le cadrage
+photo-vf-my-lights-tip = Mes lumières : éclairer la prise de vue sans quitter le cadrage
 photo-vf-time-tip = Moment de la journée pour la photo : un clic pour le suivant
 photo-vf-dof-off-tip = La profondeur de champ est désactivée : un clic l'active
 photo-vf-dof-on = Profondeur de champ activée

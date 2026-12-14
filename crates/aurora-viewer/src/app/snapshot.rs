@@ -2731,6 +2731,11 @@ LUT_3D_SIZE {n}
         }
     }
 
+    /// A held photo (freeze frame) shows in place of the world.
+    pub(super) fn photo_is_held(&self) -> bool {
+        self.snapshots.held.as_ref().is_some_and(|h| h.texture.is_some())
+    }
+
     /// The full-frame view and the viewfinder hide the rest of the
     /// interface.
     pub(super) fn photo_full_frame(&self) -> bool {
@@ -2792,6 +2797,8 @@ LUT_3D_SIZE {n}
                 v.isolate = false;
                 v.presets = false;
                 v.light = false;
+            } else if self.my_lights_ui.holds_escape(&self.egui_ctx) {
+                // My Lights' handles or question end with it, as drawn
             } else if !self.build.selection.is_empty() {
                 self.build.deselect_all(&self.world);
                 self.flush_build();
@@ -2806,6 +2813,9 @@ LUT_3D_SIZE {n}
             return true;
         }
         if self.photo_full_frame() {
+            if self.my_lights_ui.holds_escape(&self.egui_ctx) {
+                return true;
+            }
             if !self.build.selection.is_empty() {
                 self.build.deselect_all(&self.world);
                 self.flush_build();
