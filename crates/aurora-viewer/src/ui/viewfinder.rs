@@ -2304,6 +2304,10 @@ enum Face<'a> {
 /// The side of a dock button.
 pub(crate) const DOCK_SIDE: f32 = 44.0;
 
+/// The dock's column at the right side: its margin, the shutter (the widest
+/// of it) and a gap. A window opened over the viewfinder keeps out of it.
+pub(crate) const DOCK_ROOM: f32 = 100.0;
+
 /// The face of the dock's buttons, shared by everything of photo mode that
 /// sits over the world like them (the reel's tray, its quick view): the
 /// night's blue let through, lighter under the pointer or when on, a thin

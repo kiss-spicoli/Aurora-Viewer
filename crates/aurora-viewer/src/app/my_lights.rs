@@ -88,10 +88,14 @@ impl App {
             return;
         }
         if self.panels.my_lights {
-            // no bars here: its room is the whole window
-            let screen = ctx.content_rect();
-            ui::layout::set_work_area(ctx, screen);
-            ui::layout::set_move_area(ctx, screen);
+            // no bars here: its room is the whole window, but for the
+            // viewfinder's dock, whose shutter it must not cover
+            let mut room = ctx.content_rect();
+            if self.viewfinder_on() {
+                room.max.x -= ui::viewfinder::DOCK_ROOM;
+            }
+            ui::layout::set_work_area(ctx, room);
+            ui::layout::set_move_area(ctx, room);
         }
         self.my_lights_ui.over_viewfinder = true;
         let live = !self.photo_is_held();
