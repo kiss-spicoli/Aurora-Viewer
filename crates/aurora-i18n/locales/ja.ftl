@@ -8704,6 +8704,7 @@ photo-file-format = ファイル
 photo-jpeg-quality = JPEG品質
 photo-interface = インターフェース
 photo-interface-hint = ウィンドウの縦横比の場合のみ
+photo-interface-hint-parts = 分割して描く写真（写真品質、非常に大きい写真）では使えません
 photo-huds = ＨＵＤ
 photo-freeze = フレームを固定
 photo-quality = 写真の品質

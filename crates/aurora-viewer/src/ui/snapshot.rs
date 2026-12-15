@@ -191,6 +191,9 @@ pub struct View<'a> {
     pub photo: (u32, u32),
     /// Parts the photo is drawn in (1: one pass).
     pub tiles: usize,
+    /// The photo is drawn in several passes, as it will be taken (the photo
+    /// quality draws at twice the size): it then has no interface.
+    pub in_parts: bool,
     pub preview: Option<&'a egui::TextureHandle>,
     /// Work in progress: (0..1, what).
     pub busy: Option<(f32, String)>,
@@ -831,12 +834,19 @@ impl SnapshotUi {
             ui.add(egui::Label::new(RichText::new(aurora_i18n::tr!("photo-not-in-360")).size(11.0).color(p.muted)).wrap());
         }
         ui.add_enabled_ui(!pano, |ui| {
-            let interface_possible = crate::snapshot::same_proportions(view.photo, view.window);
+            let same = crate::snapshot::same_proportions(view.photo, view.window);
+            let interface_possible = same && !view.in_parts;
             row(
                 ui,
                 p,
                 aurora_i18n::tr!("photo-interface"),
-                (!interface_possible && !pano).then(|| aurora_i18n::tr!("photo-interface-hint")),
+                (!interface_possible && !pano).then(|| {
+                    if same {
+                        aurora_i18n::tr!("photo-interface-hint-parts")
+                    } else {
+                        aurora_i18n::tr!("photo-interface-hint")
+                    }
+                }),
                 |ui| {
                     let mut on = s.interface && interface_possible && !pano;
                     ui.add_enabled_ui(interface_possible, |ui| {
@@ -2105,6 +2115,7 @@ mod tests {
             window: (1280, 720),
             photo: (1280, 720),
             tiles: 1,
+            in_parts: false,
             preview: None,
             busy: None,
             message: None,

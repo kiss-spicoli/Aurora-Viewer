@@ -1539,6 +1539,13 @@ impl App {
         snapshot::plan(size, self.photo_max_side(renderer), self.photo_max_pixels(renderer), guard)
     }
 
+    /// The photo as it will be drawn (at twice its size under the photo
+    /// quality) takes more than one pass: a photo in parts has no interface.
+    fn photo_in_parts(&self, renderer: &Renderer, photo: (u32, u32)) -> bool {
+        let ss = if self.settings.photo_held.is_some() { snapshot::quality::supersample(photo) } else { 1 };
+        self.photo_tiles(renderer, (photo.0 * ss, photo.1 * ss)).len() > 1
+    }
+
     /// The largest side drawn in one pass: the card's, or in demo
     /// AURORA_DEMO_SNAPSHOT_TILE (to see the tiles and their seams).
     fn photo_max_side(&self, renderer: &Renderer) -> u32 {
@@ -2625,6 +2632,7 @@ LUT_3D_SIZE {n}
             let profile = (self.snapshots.ui.destination == Destination::Profile).then(|| self.photo_profile_view(window));
             let email = (self.snapshots.ui.destination == Destination::Email).then(|| self.photo_email_view(window));
             let tiles = self.photo_tiles(renderer, photo).len();
+            let in_parts = self.photo_in_parts(renderer, photo);
             let busy = self.photo_busy_line();
             if let Some((_, what)) = &busy {
                 let now = ctx.input(|i| i.time);
@@ -2645,6 +2653,7 @@ LUT_3D_SIZE {n}
                 window,
                 photo,
                 tiles,
+                in_parts,
                 preview: None,
                 busy,
                 message: message.as_ref(),
@@ -2697,6 +2706,7 @@ LUT_3D_SIZE {n}
             let email = (self.snapshots.ui.destination == Destination::Email).then(|| self.photo_email_view(window));
             let mut state = std::mem::take(&mut self.snapshots.ui);
             let tiles = self.photo_tiles(renderer, photo).len();
+            let in_parts = self.photo_in_parts(renderer, photo);
             let s = &self.snapshots;
             let busy = if let Some(line) = self.capture_360.busy_line() {
                 Some(line)
@@ -2735,6 +2745,7 @@ LUT_3D_SIZE {n}
                 window,
                 photo,
                 tiles,
+                in_parts,
                 preview: s.held.as_ref().and_then(|h| h.texture.as_ref()).or(s.preview.as_ref()),
                 busy,
                 message: s.message.as_ref(),
