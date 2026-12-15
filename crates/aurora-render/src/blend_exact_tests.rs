@@ -362,7 +362,7 @@ fn between(object: &str, from: &str, to: &str) -> String {
 
 /// The production shader of the exact order with what it needs around it.
 fn shader_source() -> String {
-    let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
+    let object = crate::object_wgsl().replace("\r\n", "\n");
     let mut production = between(&object, "struct BlendOrderInfo {", "const BLEND_OPAQUE: f32 = 8.3;");
     for name in [
         "water_clip",
@@ -427,6 +427,12 @@ struct Shaded {{color:vec4<f32>}};
 struct Surface {{alpha:f32,color:vec3<f32>}};
 fn portal_surface(r:DrawRecord,uv:vec2<f32>,aa:f32)->Surface {{return Surface(1.0,vec3<f32>(1.0));}}
 fn apply_fog(c:vec3<f32>,p:vec3<f32>)->vec3<f32> {{return c;}}
+fn water_fogs_source(p:vec3<f32>)->bool {{return false;}}
+fn apply_fog_known(c:vec3<f32>,p:vec3<f32>,w:bool)->vec3<f32> {{return c;}}
+fn band_gain(p:vec3<f32>)->vec3<f32> {{return vec3<f32>(1.0);}}
+fn band_haze(c:vec3<f32>,p:vec3<f32>,g:vec3<f32>,w:bool)->vec3<f32> {{return c;}}
+fn band_show(c:vec3<f32>,p:vec3<f32>)->vec3<f32> {{return c;}}
+fn band_sky_reflected(p:vec3<f32>)->vec3<f32> {{return vec3<f32>(1.0);}}
 fn eval_material(v:VsOut,front:bool)->Material {{return Material(records[v.record].base_color);}}
 fn legacy_may_glare(r:DrawRecord,m:Material,p:vec3<f32>,at:vec2<f32>)->bool {{return false;}}
 fn shade_material(v:VsOut,m:Material)->Shaded {{return Shaded(m.color);}}

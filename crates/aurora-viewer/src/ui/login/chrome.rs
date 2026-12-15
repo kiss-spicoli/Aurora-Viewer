@@ -77,6 +77,7 @@ pub fn footer(ctx: &Context, p: &Palette, icons: &Icons, info: &LoginInfo, sideb
     let mut action = LoginAction::None;
     if form.safe_graphics.is_some()
         || form.photo_quality_off
+        || form.vr_start_off
         || form.camera_limits_restored
         || form.driver_notice.is_some()
         || form.software_notice.is_some()
@@ -98,6 +99,11 @@ pub fn footer(ctx: &Context, p: &Palette, icons: &Icons, info: &LoginInfo, sideb
                 && let Some(back_on) = super::photo_quality_notice::card(ui, p, icons, width)
             {
                 action = LoginAction::PhotoQualityOff(back_on);
+            }
+            if form.vr_start_off
+                && let Some(back_on) = super::vr_start_notice::card(ui, p, icons, width)
+            {
+                action = LoginAction::VrStartOff(back_on);
             }
             if form.camera_limits_restored
                 && let Some(open) = super::camera_limits_notice::card(ui, p, icons, width)
@@ -125,18 +131,21 @@ pub fn footer(ctx: &Context, p: &Palette, icons: &Icons, info: &LoginInfo, sideb
                 super::link_button(ui, p, "brand-discord-filled", "Discord", crate::links::DISCORD);
                 super::link_button(ui, p, "brand-github-filled", "GitHub", crate::links::GITHUB);
                 super::link_button(ui, p, "world-filled", aurora_i18n::tr!("ui-login-website"), crate::links::WEBSITE);
-                let bug = widgets::action_button(
-                    ui,
-                    p,
-                    "bug-filled",
-                    aurora_i18n::tr!("bug-title"),
-                    ActionKind::Caution,
-                    Vec2::new(0.0, 30.0),
-                );
-                if bug.clicked() {
-                    action = LoginAction::ReportBug;
-                } else if bug.secondary_clicked() {
-                    action = LoginAction::CopyVersion;
+                // hidden in the fork test build (links::FORK_TEST_BUILD)
+                if !crate::links::FORK_TEST_BUILD {
+                    let bug = widgets::action_button(
+                        ui,
+                        p,
+                        "bug-filled",
+                        aurora_i18n::tr!("bug-title"),
+                        ActionKind::Caution,
+                        Vec2::new(0.0, 30.0),
+                    );
+                    if bug.clicked() {
+                        action = LoginAction::ReportBug;
+                    } else if bug.secondary_clicked() {
+                        action = LoginAction::CopyVersion;
+                    }
                 }
                 if !sidebar_visible
                     && widgets::action_button(

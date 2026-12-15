@@ -82,6 +82,7 @@ fn sample_probes_pair(pos: vec3<f32>, frag: vec2<f32>, a: ProbeLookup, b: ProbeL
     return ProbePair(vec4<f32>(0.2, 0.3, 0.4, 1.0), select(vec4<f32>(0.0), vec4<f32>(0.6, 0.5, 0.4, 1.0), reflection_probe));
 }
 fn mirror_tap(world_pos: vec3<f32>, r: vec3<f32>, gloss: f32) -> vec4<f32> { return vec4<f32>(0.0); }
+fn band_sky_reflected(surface: vec3<f32>) -> vec3<f32> { return vec3<f32>(1.0); }
 // a normal `angle` away from the sun's direction
 fn normal_at(angle: f32) -> vec3<f32> {
     let sun = normalize(frame.sun_dir.xyz);
@@ -164,8 +165,8 @@ const AWAY: u32 = 8;
 /// sun still takes its shadow.
 #[test]
 fn a_classic_sky_lights_a_face_away_from_the_sun_or_black_the_same_without_its_shadow_gpu() {
-    let common = include_str!("shaders/common.wgsl").replace("\r\n", "\n");
-    let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
+    let common = crate::common_wgsl().replace("\r\n", "\n");
+    let object = crate::object_wgsl().replace("\r\n", "\n");
     let source = surroundings(&common)
         + &shader_function(&common, "ll_classic_sun_ambient", &[])
         + &shader_function(&common, "ll_local_diffuse", &[])
@@ -227,8 +228,8 @@ fn rule(v: vec4<f32>) -> f32 {
 /// probe lookups; and the shortcut never changes a result.
 #[test]
 fn a_probe_sky_lights_a_legacy_face_away_from_the_sun_or_black_the_same_with_less_gpu() {
-    let common = include_str!("shaders/common.wgsl").replace("\r\n", "\n");
-    let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
+    let common = crate::common_wgsl().replace("\r\n", "\n");
+    let object = crate::object_wgsl().replace("\r\n", "\n");
     let source = surroundings(&common)
         + &shader_function(&common, "shade_pbr", &[])
         + "
@@ -301,8 +302,8 @@ fn rule(v: vec4<f32>) -> f32 {
 /// lighting that was not finite (zero times a shadow that is not a number).
 #[test]
 fn the_shortcuts_make_no_value_that_is_not_finite_gpu() {
-    let common = include_str!("shaders/common.wgsl").replace("\r\n", "\n");
-    let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
+    let common = crate::common_wgsl().replace("\r\n", "\n");
+    let object = crate::object_wgsl().replace("\r\n", "\n");
     let source = surroundings(&common)
         + &shader_function(&common, "ll_classic_sun_ambient", &[])
         + &shader_function(&common, "ll_local_diffuse", &[])
@@ -400,7 +401,7 @@ fn rule(v: vec4<f32>) -> f32 {
 /// lights or the probes, and the local highlights before the lights.
 #[test]
 fn a_face_without_shine_leaves_the_legacy_lighting_before_any_lookup() {
-    let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
+    let object = crate::object_wgsl().replace("\r\n", "\n");
     let body = |name: &str| {
         let function = shader_function(&object, name, &[]);
         function[function.find(") -> vec3<f32> {\n").expect("the function's body")..].to_owned()
@@ -434,8 +435,8 @@ fn a_face_without_shine_leaves_the_legacy_lighting_before_any_lookup() {
 /// makes no such value of its own.
 #[test]
 fn a_face_works_its_reflection_out_only_where_it_shows_gpu() {
-    let common = include_str!("shaders/common.wgsl").replace("\r\n", "\n");
-    let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
+    let common = crate::common_wgsl().replace("\r\n", "\n");
+    let object = crate::object_wgsl().replace("\r\n", "\n");
     let source = surroundings(&common)
         + &shader_function(&common, "shade_pbr", &[])
         + &shader_function(&object, "not_finite", &[])
@@ -542,7 +543,7 @@ fn a_map_a_face_does_not_have_is_its_reserved_texel_unread() {
     assert_eq!(reserved_levels(FLAT_NORMAL), Some(vec![(1, 1, vec![128, 128, 255, 255])]));
     let slots = crate::types::DrawRecord::default().tex;
     assert_eq!(slots[1..], [FLAT_NORMAL, WHITE, WHITE], "a face without maps");
-    let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
+    let object = crate::object_wgsl().replace("\r\n", "\n");
     let body = shader_function(&object, "eval_material_base", &[]);
     for (texel, kept, read) in [
         (

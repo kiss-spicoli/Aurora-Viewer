@@ -39,6 +39,12 @@
 //   newview/app_settings/settings.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
+//   (KStorm viewer) newview/ksbands.cpp,
+//   newview/app_settings/shaders/class1/deferred/ksBandsF.glsl,
+//   newview/app_settings/shaders/class1/deferred/ksBandPassF.glsl,
+//   newview/app_settings/shaders/class3/deferred/hazeF.glsl (its bands)
+//     written by Kissmy Spicoli (KStorm); no licence for those parts:
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -245,6 +251,17 @@ struct Frame {
     // The map carried over (env.wgsl `fs_snow_trail_carry`): xy the texel
     // offset to the map before, z the factor its depths are scaled by
     snow_trail_carry: vec4<f32>,
+    // Distance bands (the main view and its planar reflections, zero
+    // elsewhere): the blends of the inner edge (x, y) and the outer one
+    // (z, w), metres from `band_origin`
+    band_edges: vec4<f32>,
+    band_mid: vec4<f32>,        // rgb the Mid band's gain, w: 0 off, 1 on, 2 its colours shown
+    band_far: vec4<f32>,        // rgb the Far band's gain (the sky's too)
+    band_water: vec4<f32>,      // the water's own brightness in Near, Mid, Far
+    band_near: vec4<f32>,       // rgb the Near band's gain (Aurora's own; KStorm leaves Near)
+    // xyz where the bands are measured from: the real camera, in a mirrored
+    // pass too, so a reflected face takes the band of where it stands
+    band_origin: vec4<f32>,
 };
 
 // How fast what falls falls, and how far flakes swing (1: as before).
@@ -351,6 +368,10 @@ const FOLD_SKY_OBJ_LIGHT_W: f32 = 0.0;
 const FOLD_TEX_LOD_X: f32 = 0.0;
 const FOLD_MIRROR_UNSET: u32 = 0u;
 const FOLD_PROBES_ENABLED: u32 = 0u;
+// The water's own, in its sets alone (pipeline_fold.rs `WaterSwitches`): the
+// eye is over the water, and no rain falls on it. Off, the uniforms are read.
+const FOLD_WATER_ABOVE: bool = false;
+const FOLD_WATER_DRY: bool = false;
 
 fn frame_light_mode_w() -> u32 {
     if (FOLD_FRAME) { return FOLD_LIGHT_MODE_W; }
@@ -693,7 +714,11 @@ struct SkinBind {
 @group(1) @binding(4) var<storage, read> prev_models: array<mat4x4<f32>>;
 // The avatars' wet memory (types.rs AVATAR_WET_BLOCKS, AVATAR_WET_JOINTS;
 // object.wgsl avatar_wet_memory).
-@group(1) @binding(5) var<storage, read> avatar_wet: array<vec4<u32>>;
+struct AvatarData {
+    wet: array<vec4<u32>, 8192>,
+    products: array<mat4x4<f32>>,
+};
+@group(1) @binding(5) var<storage, read> avatar_data: AvatarData;
 const AVATAR_WET_JOINTS: u32 = 256u;
 // by record, from this frame's culling (cull.wgsl masks): y the face's fade
 // at the draw distance (object.wgsl edge_gone)
@@ -860,6 +885,87 @@ fn sample_tex_grad(idx: u32, uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>) -> vec
 
 fn in_reflection_pass() -> bool {
     return frame_misc().w > 0.5;
+}
+
+// ------------------------------------------------------------ distance bands
+// KStorm's Distance Bands (indra/newview/ksbands.cpp, ksBandsF.glsl, by
+// Kissmy Spicoli): brightness and tint by distance from the camera, the local
+// lights left as they are. KStorm multiplies its deferred image before they
+// add to it; here each surface keeps their share (`lamps`) aside. Off, every
+// function returns what it was given.
+fn bands_on() -> bool {
+    return frame.band_mid.w > 0.5;
+}
+
+// How far a point is into Mid (x) and into Far (y). The distance from the
+// camera, not the depth, so an edge does not bend with the view angle.
+fn band_weights(world_pos: vec3<f32>) -> vec2<f32> {
+    let d = distance(world_pos, frame.band_origin.xyz);
+    return vec2<f32>(smoothstep(frame.band_edges.x, frame.band_edges.y, d),
+                     smoothstep(frame.band_edges.z, frame.band_edges.w, d));
+}
+
+fn band_gain(world_pos: vec3<f32>) -> vec3<f32> {
+    if (!bands_on()) { return vec3<f32>(1.0); }
+    let w = band_weights(world_pos);
+    return mix(mix(frame.band_near.rgb, frame.band_mid.rgb, w.x), frame.band_far.rgb, w.y);
+}
+
+// All of `col` takes the band but `lamps`, the local lights' share of it.
+fn band_split(col: vec3<f32>, lamps: vec3<f32>, gain: vec3<f32>) -> vec3<f32> {
+    if (!bands_on()) { return col; }
+    return (col - lamps) * gain + lamps;
+}
+
+// Reflections take the band of where what they show stands (Aurora's own:
+// KStorm scales a pixel by the mirror's distance). A surface's light takes
+// its own band later (`band_split`), so what it mirrors is scaled here by
+// the band at `seen_at` over the surface's: a near shiny floor shows a Mid
+// wall at Mid's light and the sky through its window at Far's.
+fn band_reflected(surface: vec3<f32>, seen_at: vec3<f32>) -> vec3<f32> {
+    if (!bands_on()) { return vec3<f32>(1.0); }
+    return band_gain(seen_at) / max(band_gain(surface), vec3<f32>(1e-3));
+}
+
+// The same for the sky mirrored at `surface`: the sky is always Far.
+fn band_sky_reflected(surface: vec3<f32>) -> vec3<f32> {
+    if (!bands_on()) { return vec3<f32>(1.0); }
+    return frame.band_far.rgb / max(band_gain(surface), vec3<f32>(1e-3));
+}
+
+// A planar reflection's image (water, mirror) is drawn with the bands of
+// where its faces stand: at `surface` it takes back the band the surface's
+// light will be given.
+fn band_unbanded(surface: vec3<f32>) -> vec3<f32> {
+    if (!bands_on()) { return vec3<f32>(1.0); }
+    return vec3<f32>(1.0) / max(band_gain(surface), vec3<f32>(1e-3));
+}
+
+// The water's own brightness at its surface, over the bands: the whole water,
+// what shows through it included (waterF.glsl's ks_band_water_gain).
+fn band_water_gain(world_pos: vec3<f32>) -> f32 {
+    if (!bands_on()) { return 1.0; }
+    let w = band_weights(world_pos);
+    return mix(mix(frame.band_water.x, frame.band_water.y, w.x), frame.band_water.z, w.y);
+}
+
+// Show bands: water marks itself in a colour of its own, the bands' colours
+// over it (linear of waterF.glsl's 0.1, 0.9, 0.5).
+fn band_water_show(col: vec3<f32>, world_pos: vec3<f32>) -> vec3<f32> {
+    if (frame.band_mid.w < 1.5) { return col; }
+    return band_show(mix(col, vec3<f32>(0.01, 0.79, 0.21), 0.5), world_pos);
+}
+
+// The Show bands colours (Mid amber, Far blue, Near clear).
+fn band_shown(col: vec3<f32>, w: vec2<f32>) -> vec3<f32> {
+    if (frame.band_mid.w < 1.5) { return col; }
+    let tint = mix(vec3<f32>(1.0, 0.32, 0.01), vec3<f32>(0.03, 0.21, 1.0), w.y);
+    return mix(col, tint, 0.4 * max(w.x, w.y));
+}
+
+fn band_show(col: vec3<f32>, world_pos: vec3<f32>) -> vec3<f32> {
+    if (frame.band_mid.w < 1.5) { return col; }
+    return band_shown(col, band_weights(world_pos));
 }
 
 /// Reflection passes with a mirrored view: planar ones (water, mirror) and
@@ -1092,7 +1198,7 @@ fn sample_probes_ex(pos: vec3<f32>, dir: vec3<f32>, lod: f32, irradiance: bool, 
             let irr = textureSampleLevel(probe_irr_tex, probe_sampler, v, i32(p.slot.x), 0.0).rgb * p.params.x;
             refcol = mix(amblit, irr, min(p.params.x, 1.0));
         } else {
-            refcol = textureSampleLevel(probe_tex, probe_sampler, v, i32(p.slot.x), lod).rgb * p.params.y;
+            refcol = textureSampleLevel(probe_tex, probe_sampler, v, i32(p.slot.x), lod).rgb * p.params.y * probe_band(i, pos, v, dir);
             if (i == 0u) {
                 refcol = mix(outside.rgb, refcol, outside.a);
             }
@@ -1135,14 +1241,14 @@ struct ProbePair {
 
 // A probe's contribution to a lookup, along `v` in its cube (tapRefMap,
 // tapIrradianceMap); `outside` as `default_probe_outside`'s.
-fn probe_tap(i: u32, v: vec3<f32>, lookup: ProbeLookup, amblit: vec3<f32>, outside: vec4<f32>) -> vec3<f32> {
+fn probe_tap(i: u32, pos: vec3<f32>, v: vec3<f32>, lookup: ProbeLookup, amblit: vec3<f32>, outside: vec4<f32>) -> vec3<f32> {
     let slot = i32(probe_set.probes[i].slot.x);
     let scale = probe_set.probes[i].params;
     if (lookup.irradiance) {
         let irr = textureSampleLevel(probe_irr_tex, probe_sampler, v, slot, 0.0).rgb * scale.x;
         return mix(amblit, irr, min(scale.x, 1.0));
     }
-    let rad = textureSampleLevel(probe_tex, probe_sampler, v, slot, lookup.lod).rgb * scale.y;
+    let rad = textureSampleLevel(probe_tex, probe_sampler, v, slot, lookup.lod).rgb * scale.y * probe_band(i, pos, v, lookup.dir);
     if (i == 0u) {
         return mix(outside.rgb, rad, outside.a);
     }
@@ -1176,6 +1282,23 @@ fn default_probe_outside(frag: vec2<f32>) -> vec4<f32> {
         return vec4<f32>(fiber_bounce, open);
     }
     return vec4<f32>(mix(fiber_bounce, textureSampleLevel(il_tex, lin_clamp, screen_uv(frag), 0.0).rgb, screen_gi_weight), open);
+}
+
+// Distance bands: what probe `i` mirrors at `pos` along `dir` takes the band
+// of where it stands (`band_reflected`). A box or a manual sphere probe
+// knows it (its parallax: `v` from its centre to where the lookup leaves
+// it); an automatic one is taken to show what stands at its sphere; the
+// default probe sees the sky, the water and the terrain from afar
+// (LLReflectionMapManager::updateProbeFace): Far. The light the faces around
+// bounce in its stead (`default_probe_outside`) is the surface's own.
+fn probe_band(i: u32, pos: vec3<f32>, v: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
+    if (!bands_on()) { return vec3<f32>(1.0); }
+    if (i == 0u) { return band_sky_reflected(pos); }
+    let sphere = probe_set.probes[i].center_radius;
+    if (probe_set.probes[i].params.w != 0.0) {
+        return band_reflected(pos, sphere.xyz + v);
+    }
+    return band_reflected(pos, probe_sphere_exit(sphere.xyz, sphere.w, pos, dir));
 }
 
 // Where a lookup leaves a box probe, from `lp` inside it (boxIntersect; the
@@ -1327,10 +1450,10 @@ fn sample_probes_pair(pos: vec3<f32>, frag: vec2<f32>, a: ProbeLookup, b: ProbeL
                 dw = base * atten * max(r, 1.0) * 4.0;
                 w = base * atten;
             }
-            let ca = probe_tap(i, va, a, amblit, outside) * w;
+            let ca = probe_tap(i, pos, va, a, amblit, outside) * w;
             var cb = vec3<f32>(0.0);
             if (want_b) {
-                cb = probe_tap(i, vb, b, amblit, outside) * w;
+                cb = probe_tap(i, pos, vb, b, amblit, outside) * w;
             }
             if (manual) {
                 a1 += ca;
@@ -1734,6 +1857,7 @@ fn water_fog_view(pos_rel:vec3<f32>,kd:f32)->WaterFog {
 }
 
 fn camera_underwater() -> bool {
+    if (FOLD_WATER_ABOVE) { return false; }
     if(frame_water_air().y > 0.5 || in_reflection_pass()) { return false; }
     let depth = frame.cam_up.w-frame.camera_pos.z;
     // Outside the bounded wake height the side is already known. Ordinary
@@ -1875,28 +1999,42 @@ fn fog_phase(c: f32, g: f32) -> f32 {
 }
 
 // What the fog's height leaves of its ground density at `z`, over ground
-// level `base` (1 at and below it, toward the high share far above).
+// level `base` (1 at and below it, toward the high share far above). A flat
+// layer (`fog_look[6].w` its depth, 0 none) also thins below `base - depth`.
 fn fog_height_share(z: f32, base: f32) -> f32 {
     let high = frame.fog_look[0].w;
-    return high + (1.0 - high) * exp(-max(z - base, 0.0) / max(frame.fog_look[0].y, 0.1));
+    let depth = frame.fog_look[6].w;
+    var away = max(z - base, 0.0);
+    if (depth > 0.0) { away += max(base - depth - z, 0.0); }
+    return high + (1.0 - high) * exp(-away / max(frame.fog_look[0].y, 0.1));
 }
 
 // The fog's optical depth along a straight segment of length `len` from
 // height `za` to `zb`, on ground level `base`: the share left high up all
 // along, plus the exponential's exact integral above the ground (and its
-// full value below it).
+// full value below it; a flat layer's second exponential under its depth).
 fn fog_optical_depth(za: f32, zb: f32, len: f32, base: f32) -> f32 {
     let f = frame.fog_look[0];
     let lo = min(za, zb);
     let hi = max(za, zb);
     let dz = hi - lo;
+    let depth = frame.fog_look[6].w;
     var mean_exp: f32;
     if (dz < 1e-3) {
-        mean_exp = exp(-max(lo - base, 0.0) / max(f.y, 0.1));
+        var away = max(lo - base, 0.0);
+        if (depth > 0.0) { away += max(base - depth - lo, 0.0); }
+        mean_exp = exp(-away / max(f.y, 0.1));
     } else {
         // the share below the ground (full density), then the exponential
         // from where the segment leaves it (none when it never does)
-        let below = clamp((base - lo) / dz, 0.0, 1.0);
+        var below = clamp((base - lo) / dz, 0.0, 1.0);
+        if (depth > 0.0) {
+            // full within the layer only, thinning under it
+            let under = base - depth;
+            below = clamp((min(hi, base) - max(lo, under)) / dz, 0.0, 1.0);
+            let k = max(f.y, 0.1);
+            below += k * (exp(-(under - min(hi, under)) / k) - exp(-(under - min(lo, under)) / k)) / dz;
+        }
         let a = max(lo, base);
         let b = max(hi, base);
         let h = max(f.y, 0.1);
@@ -1978,6 +2116,30 @@ fn fog_cover(p: vec3<f32>) -> f32 {
     return (fog_sheltered(cam) + fog_sheltered(mix(cam, p, 0.5)) + fog_sheltered(p)) / 3.0;
 }
 
+// The volume read smoothly across its columns: a cubic B-spline in xy (four
+// bilinear reads), linear in depth. A column is some 16 pixels wide, and read
+// bilinearly a lamp's beam edge came out in steps of that size.
+fn fog_volume_smooth(at: vec3<f32>) -> vec4<f32> {
+    let size = vec2<f32>(textureDimensions(fog_volume).xy);
+    let p = at.xy * size - 0.5;
+    let i = floor(p);
+    let f = p - i;
+    let f2 = f * f;
+    let f3 = f2 * f;
+    let w0 = (1.0 - 3.0 * f + 3.0 * f2 - f3) / 6.0;
+    let w1 = (4.0 - 6.0 * f2 + 3.0 * f3) / 6.0;
+    let w3 = f3 / 6.0;
+    let g1 = 1.0 - w0 - w1;
+    let g0 = w0 + w1;
+    let a = (i - 0.5 + w1 / g0) / size;
+    let b = (i + 1.5 + w3 / g1) / size;
+    let low = textureSampleLevel(fog_volume, lin_clamp, vec3<f32>(a.x, a.y, at.z), 0.0) * g0.x
+        + textureSampleLevel(fog_volume, lin_clamp, vec3<f32>(b.x, a.y, at.z), 0.0) * g1.x;
+    let high = textureSampleLevel(fog_volume, lin_clamp, vec3<f32>(a.x, b.y, at.z), 0.0) * g0.x
+        + textureSampleLevel(fog_volume, lin_clamp, vec3<f32>(b.x, b.y, at.z), 0.0) * g1.x;
+    return low * g0.y + high * g1.y;
+}
+
 // Where the volume holds a point: its uvw (w the slice coordinate), and
 // whether it is past the volume's far end (w > 1).
 fn fog_volume_uvw(world_pos: vec3<f32>) -> vec3<f32> {
@@ -2034,7 +2196,7 @@ fn weather_fog(col_in: vec3<f32>, world_pos: vec3<f32>) -> vec3<f32> {
     let pixel = uvw.xy * frame.screen.xy + vec2<f32>(f32((frame.anim_clock.x / 16u) % 64u) * 5.588238);
     let k = uvw.z * slices + fog_ign(pixel) - 0.5;
     let at = vec3<f32>(clamp(uvw.xy, vec2<f32>(0.0), vec2<f32>(1.0)), clamp((k - 0.5) / slices, 0.5 / slices, 1.0 - 0.5 / slices));
-    var v = textureSampleLevel(fog_volume, lin_clamp, at, 0.0);
+    var v = fog_volume_smooth(at);
     if (k < 1.0) { v = mix(vec4<f32>(0.0, 0.0, 0.0, 1.0), v, max(k, 0.0)); }
     if (uvw.z <= 1.0) {
         // a surface seen from sealed air through sealed air (a closed room's
@@ -2086,12 +2248,32 @@ fn water_source_density() -> f32 {
 }
 
 fn apply_fog(col: vec3<f32>, world_pos: vec3<f32>) -> vec3<f32> {
-    if (water_fogs_source(world_pos)) {
+    return apply_fog_known(col, world_pos, water_fogs_source(world_pos));
+}
+
+// `apply_fog` for a caller that has already asked `water_fogs_source` of
+// `world_pos` (`in_water`): the test is asked once. With the wind's waves it
+// works the sea out at the point, and every call of it is that code again in
+// the compiled shader, which the drivers' compilers pay for (an Apple GPU's
+// gave up on the impostors' cards, which asked twice).
+fn apply_fog_known(col: vec3<f32>, world_pos: vec3<f32>, in_water: bool) -> vec3<f32> {
+    if (in_water) {
         if(!camera_underwater() && water_excluded(world_pos)){return apply_air_fog(col,world_pos);}
         let wf=water_fog_view(world_pos-frame.camera_pos.xyz,water_source_density());
         return col*wf.transmission+wf.color;
     }
     return apply_air_fog(col,world_pos);
+}
+
+// The haze takes the band of what lies behind it (KStorm's hazeF.glsl), for a
+// surface `apply_fog` hazed after `band_split`: the haze's own light is what
+// it gives a black surface. Aurora Weather's fog keeps its light (it carries
+// the local lights' glow), and so does the water's fog.
+// `in_water` is the caller's `water_fogs_source`: asked once a fragment.
+fn band_haze(fogged: vec3<f32>, world_pos: vec3<f32>, gain: vec3<f32>, in_water: bool) -> vec3<f32> {
+    if (!bands_on() || in_water) { return fogged; }
+    let haze = apply_fog_known(vec3<f32>(0.0), world_pos, false) - weather_fog(vec3<f32>(0.0), world_pos);
+    return fogged + (gain - vec3<f32>(1.0)) * max(haze, vec3<f32>(0.0));
 }
 
 // `apply_fog` for an additive layer (additive particles). What it lands on
@@ -2100,9 +2282,11 @@ fn apply_fog(col: vec3<f32>, world_pos: vec3<f32>) -> vec3<f32> {
 // fog-coloured quad in thick fog. `weather_fog` is affine in its colour
 // (`col * T + L`), so its light is what it gives a black surface. The haze
 // and the water's fog stay as `apply_fog` has them.
-fn apply_fog_additive(col: vec3<f32>, world_pos: vec3<f32>) -> vec3<f32> {
-    let fogged = apply_fog(col, world_pos);
-    let weather = !water_fogs_source(world_pos) || (!camera_underwater() && water_excluded(world_pos));
+// `in_water`: `water_fogs_source` of the point, asked by the caller
+// (`apply_fog_known`).
+fn apply_fog_additive(col: vec3<f32>, world_pos: vec3<f32>, in_water: bool) -> vec3<f32> {
+    let fogged = apply_fog_known(col, world_pos, in_water);
+    let weather = !in_water || (!camera_underwater() && water_excluded(world_pos));
     if (!weather || fog_mode() == FOG_MODE_OFF) { return fogged; }
     return max(fogged - weather_fog(vec3<f32>(0.0), world_pos), vec3<f32>(0.0));
 }
@@ -2402,48 +2586,80 @@ var<private> layer_sun: vec4<f32> = vec4<f32>(1.0);
 var<private> has_layer_direct: bool;
 var<private> layer_ao: f32 = 1.0;
 // A fiber that misses the foreground guide falls back to the sun's shadow
-// maps at its fragment and to unshadowed local lighting.
+// maps at its fragment (`layer_confidence`), and to the lamps' shadow of the
+// nearest strand in its pixel, then to unshadowed local lighting
+// (`layer_lamp_share`).
 var<private> fiber_direct: bool;
 var<private> layer_confidence: f32;
+var<private> layer_lamp_share: f32;
 
+// How far behind the strand the guide holds another one takes its lamps'
+// shadow whole, and where it takes none of it (m): a hair's depth. And how
+// little it counts beside a texel that is the fragment's own.
+const STRAND_REACH: vec2<f32> = vec2<f32>(0.2, 0.4);
+const STRAND_LEAST: f32 = 1e-3;
+
+// The guide holds two see-through surfaces a pixel: the nearest one in its
+// upper half and, of the rigged ones, the furthest in its lower half
+// (rt_lights.wgsl `cs_layer_direct`): the top a hair hangs before, the
+// strands against a neck. A fragment takes what was traced on the one it
+// is of; one between the two, theirs by how near each is.
 fn read_layer_direct(frag: vec2<f32>, dist: f32) {
-    let size = vec2<i32>(textureDimensions(layer_direct_tex));
+    let size = vec2<i32>(textureDimensions(layer_direct_tex)) / vec2<i32>(1, 2);
     let at = screen_uv(frag) * vec2<f32>(size) - 0.5;
     let base = vec2<i32>(floor(at));
     let f = fract(at);
     var sun = vec4<f32>(0.0);
     var lamps = vec3<f32>(0.0);
     var weights = 0.0;
+    var lamp_weights = 0.0;
+    var lamp_share = 0.0;
     var ao = 0.0;
     var ao_weights = 0.0;
     // The legacy AO buffer is spatially filtered. Filter its samples on this
     // receiver too, including near its edge where the next pixel is the floor.
     let border = select(0, 1, !fiber_direct && frame_misc().x > 0.5 && frame_misc().x < 1.5);
-    for (var y = -border; y <= 1+border; y++) {
-        for (var x = -border; x <= 1+border; x++) {
-            let pos = vec2<i32>(x,y);
-            let q = clamp(base + pos, vec2<i32>(0), size - 1);
-            let packed = textureLoad(layer_direct_tex, q, 0);
-            if (packed.x == 0u || (packed.w != 0u) != fiber_direct) { continue; }
-            let on = layer_on_surface(dist, bitcast<f32>(packed.x));
-            let offset = abs(vec2<f32>(pos) - f);
-            let local = unpack4x8unorm(packed.z);
-            let wide = max(vec2<f32>(0.0), 2.0 - offset);
-            let aw = wide.x * wide.y * on;
-            ao += local.w * aw;
-            ao_weights += aw;
-            let bilinear = max(vec2<f32>(0.0), 1.0 - offset);
-            let w = bilinear.x * bilinear.y * on;
-            sun += unpack4x8unorm(packed.y) * w;
-            lamps += local.rgb * w;
-            weights += w;
+    let side = 2 + 2 * border;
+    let near = side * side;
+    for (var k = 0; k < near + select(0, near, fiber_direct); k++) {
+        // (most fragments lie on the nearest surface)
+        if (k == near && weights > 0.999) { break; }
+        let pos = vec2<i32>(k % side, (k / side) % side) - border;
+        let q = clamp(base + pos, vec2<i32>(0), size - 1) + vec2<i32>(0, select(0, size.y, k >= near));
+        let packed = textureLoad(layer_direct_tex, q, 0);
+        if (packed.x == 0u || ((packed.w & 1u) != 0u) != fiber_direct) { continue; }
+        let there = bitcast<f32>(packed.x);
+        let on = layer_on_surface(dist, there);
+        let offset = abs(vec2<f32>(pos) - f);
+        let local = unpack4x8unorm(packed.z);
+        let wide = max(vec2<f32>(0.0), 2.0 - offset);
+        let aw = wide.x * wide.y * on;
+        ao += local.w * aw;
+        ao_weights += aw;
+        let bilinear = max(vec2<f32>(0.0), 1.0 - offset);
+        let w = bilinear.x * bilinear.y * on;
+        sun += unpack4x8unorm(packed.y) * w;
+        weights += w;
+        // (the second bit: `AURORA_RT_AB`'s `strands` taken out)
+        var strand = 0.0;
+        if (fiber_direct && (packed.w & 2u) == 0u && bilinear.x * bilinear.y > 0.0) {
+            let gap = abs(there - dist);
+            strand = 1.0 - smoothstep(STRAND_REACH.x, STRAND_REACH.y, gap);
+            lamp_share = max(lamp_share, strand);
+            strand *= SCREEN_LAYER_REACH / max(gap, SCREEN_LAYER_REACH);
         }
+        let lw = bilinear.x * bilinear.y * max(on, STRAND_LEAST * strand);
+        lamps += local.rgb * lw;
+        lamp_weights += lw;
+    }
+    layer_lamp_share = max(lamp_share, min(weights, 1.0));
+    if (lamp_weights > 0.0) {
+        layer_lamps = lamps / lamp_weights;
     }
     if (weights > 1e-5) {
         // Transmission is conditional on the sun ray arriving, as it is
         // for the primary shadow history. Keep the shadow factor separate.
         layer_sun = vec4<f32>(sun.rgb / max(sun.w, 1e-6), sun.w / weights);
-        layer_lamps = lamps / weights;
         layer_ao = ao / max(ao_weights, 1e-5);
         has_layer_direct = true;
         layer_confidence = min(weights, 1.0);
@@ -2577,7 +2793,7 @@ fn local_share(frag: vec2<f32>) -> vec3<f32> {
     if (fiber_direct) {
         // The solid-depth pixel can be the shirt or arm behind a curl. Its
         // lamp visibility stays with that surface even if their depths nearly match.
-        return mix(vec3<f32>(1.0), layer_lamps, layer_confidence);
+        return mix(vec3<f32>(1.0), layer_lamps, layer_lamp_share);
     }
     return mix(layer_lamps, textureLoad(contact_tex, p, 0).gba, traced_room_share);
 }
@@ -3147,7 +3363,7 @@ fn mirror_tap(world_pos: vec3<f32>, r: vec3<f32>, gloss: f32) -> vec4<f32> {
     // whole: rays leaving it fade back to the probes
     let out = max(max(-uv.x, uv.x - 1.0), max(-uv.y, uv.y - 1.0));
     w *= clamp(1.0 - out * 20.0, 0.0, 1.0);
-    return vec4<f32>(textureSampleLevel(mirror_tex, lin_clamp, uv, 0.0).rgb, w);
+    return vec4<f32>(textureSampleLevel(mirror_tex, lin_clamp, uv, 0.0).rgb * band_unbanded(world_pos), w);
 }
 
 // `mat_ao`: the material's own occlusion (ORM red), which pbrIbl applies to
@@ -3266,7 +3482,7 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
         spec_ao = specular_occlusion(frag, r, env_rough, ao);
     }
     if (!lazy) {
-        env = mix(sky_color(vec3<f32>(r.x, r.y, max(r.z, -0.2))), hemi, env_rough);
+        env = mix(sky_color(vec3<f32>(r.x, r.y, max(r.z, -0.2))) * band_sky_reflected(world_pos), hemi, env_rough);
         occl = (0.35 + 0.65 * shadow) * (1.0 - 0.75 * env_rough) * spec_ao;
     }
     // the sky's reflection, where no reflection probe gives the place's,
@@ -3288,7 +3504,7 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
         }
     }
     if (lazy && !legacy && env_of_sky) {
-        env = mix(sky_color(vec3<f32>(r.x, r.y, max(r.z, -0.2))), hemi, env_rough);
+        env = mix(sky_color(vec3<f32>(r.x, r.y, max(r.z, -0.2))) * band_sky_reflected(world_pos), hemi, env_rough);
         occl = (0.35 + 0.65 * shadow) * (1.0 - 0.75 * env_rough) * spec_ao;
     }
     let sky = screen_sky(frag);
@@ -4120,7 +4336,7 @@ fn ll_classic_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughne
     let r = reflect(-v, n);
     // (the sky's reflection, where no reflection probe gives the place's,
     // takes the traced probes' sight of the sky, as `shade_pbr`'s)
-    let sky_env = mix(sky_color(vec3<f32>(r.x, r.y, max(r.z, -0.2))), hemi, env_rough) * screen_sky(frag);
+    let sky_env = mix(sky_color(vec3<f32>(r.x, r.y, max(r.z, -0.2))) * band_sky_reflected(world_pos), hemi, env_rough) * screen_sky(frag);
     var env = probe_radiance(probe_point(world_pos, n), frag, r, env_rough, sky_env);
     let m = mirror_tap(world_pos, r, 1.0 - clamp(env_roughness_in, 0.0, 1.0));
     env = mix(env, m.rgb, m.a);
@@ -4281,16 +4497,20 @@ fn water_fx_ocean(p: vec2<f32>, footprint: f32, fine: bool, at: WaterSeaAt) -> W
         let row=320+c*384;
         let d00=textureLoad(water_ground,vec2<i32>(i.x,row+i.y),0);let d10=textureLoad(water_ground,vec2<i32>(j.x,row+i.y),0);
         let d01=textureLoad(water_ground,vec2<i32>(i.x,row+j.y),0);let d11=textureLoad(water_ground,vec2<i32>(j.x,row+j.y),0);
-        let s00=textureLoad(water_ground,vec2<i32>(i.x,row+128+i.y),0);let s10=textureLoad(water_ground,vec2<i32>(j.x,row+128+i.y),0);
-        let s01=textureLoad(water_ground,vec2<i32>(i.x,row+128+j.y),0);let s11=textureLoad(water_ground,vec2<i32>(j.x,row+128+j.y),0);
         let d=mix(mix(d00,d10,f.x),mix(d01,d11,f.x),f.y);
-        let s=mix(mix(s00,s10,f.x),mix(s01,s11,f.x),f.y);
         // (the long chop's shortest waves are 10 m, the ripples' and the
         // lakes' chop's ~2 m on the whole: a pixel past a fraction of them
         // aliases them)
         let k=select(2.5,0.63,c==0);
         let att=(1.0-smoothstep(0.5,2.0,k*footprint))*w;
         o.offset+=d.xyz*w;
+        // (not read where they have faded out)
+        var s=vec4<f32>(0.0);
+        if(att>0.0){
+            let s00=textureLoad(water_ground,vec2<i32>(i.x,row+128+i.y),0);let s10=textureLoad(water_ground,vec2<i32>(j.x,row+128+i.y),0);
+            let s01=textureLoad(water_ground,vec2<i32>(i.x,row+128+j.y),0);let s11=textureLoad(water_ground,vec2<i32>(j.x,row+128+j.y),0);
+            s=mix(mix(s00,s10,f.x),mix(s01,s11,f.x),f.y);
+        }
         if(!(fine && c==1 && water_fine_on())){o.slope+=s.xy*att;}
         // The fold the whitecaps are cut from, read as a Catmull-Rom spline
         // where a texel spans more than a pixel (the surface's own reading,
@@ -4312,26 +4532,76 @@ fn water_fx_ocean(p: vec2<f32>, footprint: f32, fine: bool, at: WaterSeaAt) -> W
         let near=1.0-smoothstep(texel*0.5,texel*1.5,footprint);
         // (low quality keeps the bilinear one. The spline is read with the
         // foam's, from the foam map, which holds the fold's terms too:
-        // water_fft.rs `pack_fold`)
+        // water_fft.rs `pack_fold`. Only the long chop leaves any foam,
+        // water_fft.rs `linger`: the others' spline is read for their
+        // fold alone, and their foam never)
         var spline=vec4<f32>(0.0);
-        if(fine && water_fx.counts.w>0u){spline=water_fx_ocean_fold_foam(row+256,i,f);}
+        if(fine && water_fx.counts.w>0u && (c==0 || (near>0.0 && att>0.0))){spline=water_fx_ocean_fold_foam(row+256,i,f);}
         if(fine && near>0.0 && water_fx.counts.w>0u){even=mix(jac,spline.xyz,near);}
         o.jacobian+=jac*att;
         o.fold+=even*att;
         // (the foam is the drawn surface's alone, `fine`: the waves' shape
         // and what floats on it do not read it. Low quality takes it
         // bilinear, 4 reads for 16)
-        if(fine){
+        if(fine && c==0){
             var foam=0.0;
             if(water_fx.counts.w>0u){foam=spline.w;}
             else{
                 foam=mix(mix(textureLoad(water_ground,vec2<i32>(i.x,row+256+i.y),0).x,textureLoad(water_ground,vec2<i32>(j.x,row+256+i.y),0).x,f.x),
                     mix(textureLoad(water_ground,vec2<i32>(i.x,row+256+j.y),0).x,textureLoad(water_ground,vec2<i32>(j.x,row+256+j.y),0).x,f.x),f.y);
             }
-            o.foam=max(o.foam,foam*select(att,w,c==0));
+            o.foam=max(o.foam,foam*w);
         }
     }
     return o;
+}
+// The spectrum's displacement at `p` as the water's mesh can show it where
+// its cells are `cell` m (scene/water.rs `lod_mesh`, env.wgsl
+// `water_lod_morph`): per cascade from the copy of its map whose texels
+// match the cells (water_fft.rs `displacement_mips`, from row 1600: halved
+// up to five times), so the waves shorter than about two cells are averaged
+// away instead of read at each vertex. (Read at full detail, a mesh of 2 to
+// 16 m cells caught a storm's short waves at its vertices, a new pick each
+// frame as they ran: the far sea vibrated, and near crests stood up in
+// spikes, 2026-12-11.) The surface's light keeps every wave
+// (water_fx_ocean, per pixel).
+fn water_fx_ocean_shape(p: vec2<f32>, cell: f32, at: WaterSeaAt) -> vec3<f32> {
+    var offset=vec3<f32>(0.0);
+    if(water_fx.sea.shore.w<=0.0){return offset;}
+    let shares=water_ocean_weights(at.chop);
+    for(var c=0;c<3;c++){
+        let w=select(shares.x,shares.y,c==2);
+        if(w<=0.0 || (c==2 && water_fx.sea.lake.x<=0.0)){continue;}
+        let tile=select(select(water_fx.sea.shore.y,water_fx.sea.shore.z,c==1),water_fx.sea.lake.x,c==2);
+        // (texels half again the cells: a copy's box and its bilinear
+        // reading still let some of the waves near two cells through)
+        let wanted=log2(max(1.5*cell*128.0/max(tile,1.0),1.0));
+        // (past the smallest copy, four texels a side, the cascade fades
+        // to its mean, nothing: kept, its waves aliased on that copy)
+        let kept=w*(1.0-smoothstep(5.0,6.0,wanted));
+        if(kept<=0.0){continue;}
+        let lod=min(wanted,5.0);
+        let l0=floor(lod);let t=lod-l0;
+        var d=water_fx_ocean_level(p,tile,c,i32(l0));
+        if(t>0.0){d=mix(d,water_fx_ocean_level(p,tile,c,min(i32(l0)+1,5)),t);}
+        offset+=d*kept;
+    }
+    return offset;
+}
+// One cascade's displacement at `p` from its map (`level` 0) or its copy
+// halved `level` times (water_fx_ocean_shape), bilinear and wrapping over
+// its tile. A copy's texel is the mean of 2^level of the map's, centred on
+// their middle: read half a map's texel less half a copy's one further on.
+fn water_fx_ocean_level(p: vec2<f32>, tile: f32, c: i32, level: i32) -> vec3<f32> {
+    let n=128>>u32(level);
+    let pos=fract((p-water_fx.sea.home.xy)/tile)*f32(n)-0.5+0.5/f32(1<<u32(level));
+    let base=floor(pos);let f=pos-base;
+    let i=(vec2<i32>(base)%vec2<i32>(n)+vec2<i32>(n))%vec2<i32>(n);let j=(i+vec2<i32>(1))%vec2<i32>(n);
+    let x0=select(128-2*n,0,level==0);
+    let row=select(1600+c*64,320+c*384,level==0);
+    let d00=textureLoad(water_ground,vec2<i32>(x0+i.x,row+i.y),0).xyz;let d10=textureLoad(water_ground,vec2<i32>(x0+j.x,row+i.y),0).xyz;
+    let d01=textureLoad(water_ground,vec2<i32>(x0+i.x,row+j.y),0).xyz;let d11=textureLoad(water_ground,vec2<i32>(x0+j.x,row+j.y),0).xyz;
+    return mix(mix(d00,d10,f.x),mix(d01,d11,f.x),f.y);
 }
 // The cubic B-spline's weights at `t` (0..1) for the texels at -1, 0, 1
 // and 2 from the one under it.
@@ -4434,10 +4704,12 @@ fn water_drawn_distance(uv: vec2<f32>, d: vec3<f32>) -> f32 {
 // trough left the shore and the rocks above it tinted as if still under
 // the water (the human, 2026-11-29). The waves' reach above and below the
 // still water decides it away from them; within it, the surface as the
-// water's mesh draws it (vs_water's water_fx_wave at the place the waves
-// moved here from, three steps back as the CPU's Sea::surface), and a
-// little under it before it is under the water, more the farther off: the
-// mesh is straight between its vertices, its cells metres across far off.
+// water's mesh draws it (water_fx_wave at the place the waves moved here
+// from, three steps back as the CPU's Sea::surface; the mesh itself,
+// water_fx_wave_mesh, leaves out the short waves its cells cannot show,
+// within the margin here), and a little under it before it is under the
+// water, more the farther off: the mesh is straight between its vertices,
+// its cells metres across far off.
 // (By water_surface_z, damped in the shallows where the mesh is not, one
 // step back, or with no margin, a band or a seam of shore between the two
 // kept the water's fog and none of the weather's.)
@@ -4446,14 +4718,20 @@ fn water_fx_under_waves(world_pos: vec3<f32>) -> bool {
     let reach = max(water_fx.sea.wind.w, 0.05);
     if (world_pos.z >= still + reach) { return false; }
     if (world_pos.z < still - reach) { return true; }
+    // (the three steps back, then the wave there: one call written once,
+    // which is the waves' code once in the compiled shader, not twice)
     var q = world_pos.xy;
-    for (var i = 0; i < 3; i++) { q = world_pos.xy - water_fx_wave(q, still).xy; }
+    var wave = vec3<f32>(0.0);
+    for (var i = 0; i < 4; i++) {
+        wave = water_fx_wave(q, still);
+        if (i < 3) { q = world_pos.xy - wave.xy; }
+    }
     let margin = 0.05 + 0.004 * distance(world_pos, frame.camera_pos.xyz);
-    return world_pos.z < still + water_fx_wave(q, still).z - margin;
+    return world_pos.z < still + wave.z - margin;
 }
 // Enhanced water's surface height at `p` over the region water at `level`
-// (as vs_water draws it: the waves at the place they moved here from, one
-// step back by their sway; flat away from the region's water, as
+// (as vs_water draws it, every wave: the waves at the place they moved here
+// from, one step back by their sway; flat away from the region's water, as
 // particle_water_level). For what is cut at the surface itself.
 fn water_surface_z(p:vec2<f32>,level:f32)->f32 {
     if(!water_fx_on(1u)){return level;}
@@ -4716,6 +4994,8 @@ fn water_fx_foam(p:vec2<f32>)->f32 {
         textureSampleLevel(water_field,lin_clamp,water_atlas_uv(b),0.0).z,g1.x),g1.y);
 }
 // Long wavelengths are resolved by the shared mesh; micro-waves stay in normals.
+// (water_fx_wave_mesh is the same for the mesh, its short waves as its cells
+// can show them: what changes here changes there.)
 fn water_fx_wave(p: vec2<f32>, level: f32) -> vec3<f32> {
     var offset=vec3<f32>(0.0);
     var held=1.0;
@@ -4731,6 +5011,41 @@ fn water_fx_wave(p: vec2<f32>, level: f32) -> vec3<f32> {
     if(water_fx_on(1u) && reach>0.0) {
         let at=water_fx_sea_at(p);
         offset+=water_sea(p,frame.camera_pos.w,water_fx.counts.w,water_fx.sea,at,water_fx_ocean(p,0.0,false,at),0.0).offset*reach;
+        held=at.cap;
+    }
+    // (the wake's ripples stay under a floor at the water too)
+    offset.z+=clamp(water_wake_sample(p+offset.xy,level).z,-0.16,0.16)*held;
+    return offset;
+}
+// water_fx_wave for the water's mesh, whose cells are `cell` m where it
+// stands (env.wgsl `water_lod_morph`; 0: at full detail): the spectrum's
+// displacement as the cells can show it (water_fx_ocean_shape). The mesh
+// alone reads it; what is cut at the surface (water_fx_under_waves,
+// water_surface_z) and the CPU's samplers keep the full detail, which
+// differs from it only by the short waves its cells cannot show, far from
+// the camera.
+fn water_fx_wave_mesh(p: vec2<f32>, level: f32, cell: f32) -> vec3<f32> {
+    var offset=vec3<f32>(0.0);
+    var held=1.0;
+    // (flattened past the waves' reach, as water_fx_wave)
+    let top=select(1000.0,500.0,water_fx.counts.w==0u);
+    let reach=1.0-smoothstep(0.86*top,top,distance(vec3<f32>(p,level),frame.camera_pos.xyz));
+    if(water_fx_on(1u) && reach>0.0) {
+        let at=water_fx_sea_at(p);
+        var ocean=water_fx_ocean(p,0.0,false,at);
+        if(cell>0.0){
+            ocean.offset=water_fx_ocean_shape(p,cell,at);
+            // (the sway's limit, against the surface folding over itself
+            // (water_chop_sway), goes by the waves the cells keep: by every
+            // short wave's fold, it cut the far smooth sway by another
+            // factor each frame as they ran, and the far sea jittered
+            // sideways. The mesh reads the Jacobian for the sway alone.)
+            // (the shorter tile of the short chop and the lakes' chop)
+            let tile=select(water_fx.sea.shore.z,min(water_fx.sea.shore.z,water_fx.sea.lake.x),water_fx.sea.lake.x>0.0);
+            let short=log2(max(1.5*cell*128.0/max(tile,1.0),1.0));
+            ocean.jacobian*=1.0-smoothstep(0.5,1.5,short);
+        }
+        offset+=water_sea(p,frame.camera_pos.w,water_fx.counts.w,water_fx.sea,at,ocean,0.0).offset*reach;
         held=at.cap;
     }
     // (the wake's ripples stay under a floor at the water too)

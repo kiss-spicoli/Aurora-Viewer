@@ -75,6 +75,7 @@ pub mod director_look;
 pub mod director_output;
 pub mod director_ruler;
 pub mod display_name;
+pub mod distance_bands;
 pub mod emoji;
 pub mod env_day_editor;
 pub mod env_editor;
@@ -126,6 +127,7 @@ pub mod monitor;
 pub mod mouselook_combat;
 pub mod movelock;
 pub mod movement;
+pub mod my_lights;
 pub mod nameplate;
 pub mod nearby_media;
 pub mod news;
@@ -139,6 +141,7 @@ pub mod options;
 pub mod owned_land;
 pub mod panorama;
 pub mod parcel_icons;
+pub mod password_ime;
 pub mod pay;
 pub mod people;
 pub mod perf;
@@ -233,6 +236,10 @@ pub struct Panels {
     /// World map (Ctrl+M).
     pub world_map: bool,
     pub region_tracker: bool,
+    /// My Lights (`ui/my_lights.rs`).
+    pub my_lights: bool,
+    /// Distance bands (`ui/distance_bands.rs`).
+    pub distance_bands: bool,
     pub beacons: bool,
     pub owned_land: bool,
     pub settings: bool,
@@ -356,6 +363,8 @@ impl Panels {
             minimap: settings.show_minimap,
             world_map: false,
             region_tracker: false,
+            my_lights: false,
+            distance_bands: false,
             beacons: false,
             owned_land: false,
             settings: false,
