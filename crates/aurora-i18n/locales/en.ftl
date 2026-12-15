@@ -8787,6 +8787,7 @@ photo-file-format = File
 photo-jpeg-quality = JPEG quality
 photo-interface = Interface
 photo-interface-hint = Only with the window's proportions
+photo-interface-hint-parts = Not with the photo drawn in parts (Photo quality, a very large photo)
 photo-huds = HUDs
 photo-freeze = Freeze frame
 photo-quality = Photo quality

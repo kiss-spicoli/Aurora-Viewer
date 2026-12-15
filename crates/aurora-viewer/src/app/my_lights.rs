@@ -80,13 +80,15 @@ impl App {
 
     /// My Lights over the full-frame photo view, whose branch of the frame
     /// draws no other window: its beacons and handles (not on a held photo,
-    /// which is not the live view they are placed in), then the window. None
-    /// of it goes into a photo taken with the interface, nor over the photo
+    /// which is not the live view they are placed in, nor in a photo taken
+    /// with the interface), then the window, which that photo does hold, as
+    /// it holds Phototools and Personal Lighting. Nothing over the photo
     /// reel's quick view.
     pub(super) fn my_lights_over_photo(&mut self, ctx: &egui::Context, p: &Palette, projector: &ui::hud::Projector) {
-        if self.snapshots.capturing.is_some_and(|c| c.interface) || self.snapshots.reel.quick.is_open() {
+        if self.snapshots.reel.quick.is_open() {
             return;
         }
+        let capturing_interface = self.snapshots.capturing.is_some_and(|c| c.interface);
         if self.panels.my_lights {
             // no bars here: its room is the whole window, but for the
             // viewfinder's dock, whose shutter it must not cover
@@ -98,7 +100,7 @@ impl App {
             ui::layout::set_move_area(ctx, room);
         }
         self.my_lights_ui.over_viewfinder = true;
-        let live = !self.photo_is_held();
+        let live = !self.photo_is_held() && !capturing_interface;
         self.my_lights_world(ctx, p, projector, live);
         self.my_lights_window(ctx, p);
         self.my_lights_ui.over_viewfinder = false;
