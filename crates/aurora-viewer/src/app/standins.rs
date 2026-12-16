@@ -228,27 +228,27 @@ impl App {
     }
 
     /// A name over each drawn stand-in (not under Hide Name Tags).
-    pub(super) fn standin_tags(&mut self, ctx: &egui::Context, projector: &crate::ui::hud::Projector) {
+    pub(super) fn standin_tags(&mut self, ctx: &egui::Context, p: &Palette, projector: &crate::ui::hud::Projector) {
         let now = std::time::Instant::now();
-        let tags: Vec<(Vec3, String)> = self
+        let tags: Vec<(Vec3, String, bool)> = self
             .world
             .standin_tags()
             .into_iter()
-            .filter_map(|(name, id, flying)| {
+            .filter_map(|(name, id, flying, adopted)| {
                 let index = self.world.objects.index_of_uuid(&id)?;
                 let position = crate::scene::Scene::object_transform(&self.world, index, now, 0)?.0;
                 // flying, the body lies nearly level
                 let lift = if flying { 0.7 } else { 1.1 };
-                Some((position + Vec3::Z * lift, name))
+                Some((position + Vec3::Z * lift, name, adopted))
             })
             .collect();
-        crate::ui::hud::standin_tags(ctx, projector, &tags);
+        crate::ui::hud::standin_tags(ctx, p, projector, &tags);
         let ppp = ctx.pixels_per_point();
         self.standins.screen = self
             .world
             .standin_tags()
             .into_iter()
-            .filter_map(|(_, id, _)| {
+            .filter_map(|(_, id, ..)| {
                 let index = self.world.objects.index_of_uuid(&id)?;
                 let position = crate::scene::Scene::object_transform(&self.world, index, now, 0)?.0;
                 let (point, _) = projector.project(position)?;

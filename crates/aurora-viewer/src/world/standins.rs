@@ -27,6 +27,8 @@ use crate::agent::{AgentState, MoveInput};
 use crate::own_motion::{ANIM_FLY, ANIM_HOVER, ANIM_RUN, ANIM_STAND, ANIM_WALK};
 
 pub const MAX_STANDINS: usize = 40;
+/// A duplicate is not put within this of another stand-in (m).
+const CLEARANCE: f32 = 0.5;
 /// Local ids: above the mirror's (0xFFF0_0000), the mannequins'
 /// (0xFFF1_0000…) and the AO preview's (0xFFF3_0000).
 const FIRST_LOCAL: u32 = 0xFFF4_0000;
@@ -242,7 +244,8 @@ impl World {
     }
 
     /// (name, object id, flying) of each drawn stand-in, for its name tag.
-    pub fn standin_tags(&self) -> Vec<(String, Uuid, bool)> {
+    /// Name, id, flying and adopted of each drawn one.
+    pub fn standin_tags(&self) -> Vec<(String, Uuid, bool, bool)> {
         let flying = |s: &StandIn| {
             if self.standins.adopted == Some(s.number) {
                 self.agent.flying
@@ -251,7 +254,9 @@ impl World {
             }
         };
         let drawn = self.standins.list.iter().filter(|s| s.drawn);
-        drawn.map(|s| (s.name(), s.id, flying(s))).collect()
+        drawn
+            .map(|s| (s.name(), s.id, flying(s), self.standins.adopted == Some(s.number)))
+            .collect()
     }
 
     /// Drawn stand-ins still to be put down, and where they are.
@@ -319,8 +324,9 @@ impl World {
         }
         let (follows, name) = (source.follows_teleport, source.name.clone());
         let state = if adopted { &self.agent } else { &source.agent };
-        let position = state.position + state.body_rotation() * Vec3::new(0.0, 1.0, 0.0);
+        let (from, facing) = (state.position, state.body_rotation());
         let (yaw, flying) = (state.yaw, state.flying);
+        let position = self.clear_spot(from, facing).ok_or(Refusal::Full)?;
         let slot = self.free_slot()?;
         let mut copy = AgentState::standing_at(position, yaw);
         copy.flying = flying;
@@ -336,6 +342,23 @@ impl World {
             }
         }
         Ok(new)
+    }
+
+    /// The first spot beside `from` (right, then left, a metre apart, then a
+    /// row behind) with no stand-in within `CLEARANCE`, hidden ones included.
+    /// Heights are not compared: the newcomer is put down on what is there.
+    fn clear_spot(&self, from: Vec3, facing: glam::Quat) -> Option<Vec3> {
+        let taken: Vec<Vec3> = self
+            .standins
+            .list
+            .iter()
+            .filter(|s| Some(s.region) == self.main_region)
+            .filter_map(|s| self.standin_place(s.number))
+            .collect();
+        (0..5)
+            .flat_map(|back| (1..=10).flat_map(move |side| [1.0, -1.0].map(|way| (back as f32, way * side as f32))))
+            .map(|(back, side)| from + facing * Vec3::new(-back, side, 0.0))
+            .find(|at| taken.iter().all(|t| t.truncate().distance(at.truncate()) > CLEARANCE))
     }
 
     fn free_slot(&self) -> Result<u32, Refusal> {
@@ -848,6 +871,25 @@ mod tests {
         assert!(w.standin_follows(b));
         assert!((at(&w, b).distance(at(&w, a)) - 1.0).abs() < 0.01);
         assert_eq!(w.duplicate_standin(99), Err(Refusal::NoSuchStandIn));
+    }
+
+    #[test]
+    fn duplicates_keep_clear_of_every_standin() {
+        let mut w = world();
+        let a = w.new_standin(false).expect("made");
+        let mut all = vec![a];
+        for _ in 0..7 {
+            let n = w.duplicate_standin(a).expect("copied");
+            w.set_standin_hidden(n, true).expect("hidden ones count too");
+            all.push(n);
+        }
+        for (i, one) in all.iter().enumerate() {
+            for other in &all[i + 1..] {
+                let place = |n| w.standin_place(n).expect("listed").truncate();
+                let apart = place(*one).distance(place(*other));
+                assert!(apart > CLEARANCE, "#{one} and #{other}: {apart} m");
+            }
+        }
     }
 
     #[test]

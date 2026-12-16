@@ -21070,7 +21070,7 @@ impl App {
                 };
                 let tg = crate::frame_profile::step("tags_names", tg);
                 if !bare && avatar_tags == ui::hud::AvatarTags::Shown && !self.camera.mouselook() {
-                    self.standin_tags(&ctx, projector);
+                    self.standin_tags(&ctx, &p, projector);
                 }
                 ui::contact_markers::draw(
                     &ctx,
