@@ -156,6 +156,17 @@ impl World {
         for (parent, update) in copies {
             self.objects.upsert_preview(parent, update);
         }
+        // (PBR material overrides are held apart from the objects)
+        for (original, &local_id) in &locals {
+            let copy = ObjKey {
+                region: PREVIEW_REGION,
+                local_id,
+            };
+            match self.gltf_overrides.get(original).cloned() {
+                Some(sides) => self.gltf_overrides.insert(copy, sides),
+                None => self.gltf_overrides.remove(&copy),
+            };
+        }
         Some(ObjKey {
             region: PREVIEW_REGION,
             local_id: first_local,

@@ -1603,6 +1603,19 @@ impl Camera {
         self.snap();
     }
 
+    /// Turn, pitch and zoom of a third-person view on the avatar, to keep
+    /// from one session to the next; None for any other view.
+    pub fn view_record(&self) -> Option<[f32; 3]> {
+        (self.focus_on_avatar && self.mode == CameraMode::ThirdPerson).then_some([self.orbit_yaw, self.pitch, self.zoom_fraction])
+    }
+
+    pub fn apply_view_record(&mut self, [yaw, pitch, zoom]: [f32; 3]) {
+        self.default_view();
+        self.orbit_yaw = yaw;
+        self.pitch = pitch.clamp(-1.5, 1.5);
+        self.zoom_fraction = zoom.clamp(0.05, 50.0);
+    }
+
     pub fn snap(&mut self) {
         self.initialized = false;
         self.anim = None;

@@ -10,6 +10,7 @@ use crate::agent::MoveInput;
 use crate::cmdline::StandInCommand;
 use crate::theme::Palette;
 use crate::ui::{menu, widgets};
+use crate::world::standins::store::{self, Loaded, Saved};
 use crate::world::standins::{Change, Refusal, STAND};
 
 /// Dropped by the hold without a word: the viewer sends these by itself.
@@ -46,6 +47,11 @@ enum MenuAction {
 
 #[derive(Default)]
 pub(super) struct StandInSession {
+    /// The file they are kept in; None when not to be written.
+    store: Option<std::path::PathBuf>,
+    /// What it holds, and the time since it was last compared.
+    saved: Option<String>,
+    since_save: f32,
     /// A right click the scenario asks for (pixels).
     click: Option<(f32, f32)>,
     /// The right click menu: whose, and where the click was (pixels).
@@ -125,7 +131,7 @@ impl App {
                 self.release_standin();
                 Ok(())
             }
-            StandInCommand::Delete(who) => self.standin_named(&who).and_then(|n| self.delete_standin(n)),
+            StandInCommand::Delete(who) => self.standin_delete_spec(&who),
             StandInCommand::Hide(who) => self.standin_named(&who).and_then(|n| self.hide_standin(n, true)),
             StandInCommand::Reveal(who) => self.standin_named(&who).and_then(|n| self.hide_standin(n, false)),
             StandInCommand::Rename(who, name) => self.standin_named(&who).and_then(|n| {
@@ -134,15 +140,8 @@ impl App {
                 Ok(())
             }),
             StandInCommand::Follow(who, follow) => self.standin_named(&who).and_then(|n| self.world.set_standin_follow(n, follow)),
-            StandInCommand::List => {
-                let list = self.world.standin_list();
-                if list.is_empty() {
-                    self.standin_say(aurora_i18n::tr!("standin-none"));
-                }
-                for (number, follows, adopted, drawn) in list {
-                    let line = self.standin_line(number, follows, adopted, drawn);
-                    self.standin_say(line);
-                }
+            StandInCommand::List { all } => {
+                self.standin_list_command(all);
                 Ok(())
             }
             StandInCommand::Usage => {
@@ -153,6 +152,7 @@ impl App {
         if let Err(r) = result {
             self.standin_say(refusal(r));
         }
+        self.standin_save();
     }
 
     /// One line of `/standin list`: number, name, then every status.
@@ -188,6 +188,121 @@ impl App {
             words.push(aurora_i18n::tr!("standin-not-drawn").to_string());
         }
         format!("#{number} {name} · {}", words.join(" · "))
+    }
+
+    /// The grid as the user writes it: agni, aditi or the custom login's host.
+    fn standin_grid(&self) -> (String, String) {
+        use crate::settings::GridChoice;
+        let key = crate::world::social_history::grid_key(&self.settings.grid, &self.settings.custom_login_uri);
+        let label = match self.settings.grid {
+            GridChoice::Custom => {
+                let uri = self.settings.custom_login_uri.trim();
+                let host = uri.split("://").last().unwrap_or(uri);
+                host.split('/').next().unwrap_or(host).to_owned()
+            }
+            _ => key.clone(),
+        };
+        (key, label)
+    }
+
+    fn standin_list_command(&mut self, all: bool) {
+        let (key, grid) = self.standin_grid();
+        let mut lines = Vec::new();
+        for (number, follows, adopted, drawn) in self.world.standin_list() {
+            if !all && !self.world.standin_here(number) {
+                continue;
+            }
+            let line = self.standin_line(number, follows, adopted, drawn);
+            lines.push(if all {
+                let sim = self.world.standin_sim(number).unwrap_or_else(|| "?".into());
+                format!("{grid}/{sim}/ {line}")
+            } else {
+                line
+            });
+        }
+        if all && self.standin_persists() {
+            let folder = crate::settings::account_dir(&self.world.agent_id);
+            for (file_key, _, saved) in store::others(&folder, &key) {
+                let grid = if saved.grid.is_empty() { file_key } else { saved.grid };
+                for s in saved.standins {
+                    let sim = s.sim.unwrap_or_else(|| "?".into());
+                    let name = s
+                        .name
+                        .unwrap_or_else(|| aurora_i18n::tr!("standin-made", number = s.number).to_string());
+                    let shown = if s.hidden {
+                        aurora_i18n::tr!("standin-is-hidden")
+                    } else {
+                        aurora_i18n::tr!("standin-is-shown")
+                    };
+                    let follows = if s.follows {
+                        aurora_i18n::tr!("standin-follows")
+                    } else {
+                        aurora_i18n::tr!("standin-stays")
+                    };
+                    lines.push(format!("{grid}/{sim}/ #{} {name} · {shown} · {follows}", s.number));
+                }
+            }
+        }
+        if lines.is_empty() {
+            lines.push(if all {
+                aurora_i18n::tr!("standin-none").to_string()
+            } else {
+                aurora_i18n::tr!("standin-none-here").to_string()
+            });
+        }
+        for line in lines {
+            self.standin_say(line);
+        }
+    }
+
+    /// `delete WHO`, or `delete grid/sim/WHO` for one anywhere.
+    fn standin_delete_spec(&mut self, spec: &str) -> Result<(), Refusal> {
+        let mut parts = spec.rsplitn(3, '/').map(str::trim);
+        let who = parts.next().unwrap_or_default();
+        let (sim, grid) = (parts.next(), parts.next());
+        let (Some(sim), Some(grid)) = (sim, grid) else {
+            let number = self.standin_named(spec)?;
+            return self.delete_standin(number);
+        };
+        let (key, label) = self.standin_grid();
+        let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
+        if same(grid, &label) || same(grid, &key) {
+            let number = self.standin_named(who)?;
+            let there = self.world.standin_sim(number).unwrap_or_else(|| "?".into());
+            if !same(sim, &there) {
+                return Err(Refusal::NoSuchStandIn);
+            }
+            return self.delete_standin(number);
+        }
+        if !self.standin_persists() {
+            return Err(Refusal::NoSuchStandIn);
+        }
+        let folder = crate::settings::account_dir(&self.world.agent_id);
+        for (file_key, path, mut saved) in store::others(&folder, &key) {
+            if !same(grid, &saved.grid) && !same(grid, &file_key) {
+                continue;
+            }
+            let found = saved.standins.iter().position(|s| {
+                let named = who.parse() == Ok(s.number) || s.name.as_deref().is_some_and(|n| same(n, who));
+                named && same(sim, s.sim.as_deref().unwrap_or("?"))
+            });
+            let Some(index) = found else { continue };
+            let removed = saved.standins.remove(index);
+            let written = serde_json::to_string_pretty(&saved)
+                .map_err(std::io::Error::other)
+                .and_then(|text| store::save(&path, &text));
+            match written {
+                Ok(()) => {
+                    let name = removed
+                        .name
+                        .unwrap_or_else(|| aurora_i18n::tr!("standin-made", number = removed.number).to_string());
+                    self.standin_say(aurora_i18n::tr!("standin-deleted", name = name.as_str()));
+                }
+                Err(e) => log::warn!("stand-ins not saved: {e}"),
+            }
+            return Ok(());
+        }
+        Err(Refusal::NoSuchStandIn)
     }
 
     fn standin_named(&self, who: &str) -> Result<u32, Refusal> {
@@ -300,11 +415,13 @@ impl App {
         if let Err(r) = result {
             self.standin_say(refusal(r));
         }
+        self.standin_save();
     }
 
     fn standin_rename(&mut self, number: u32, name: &str) -> bool {
         match self.world.rename_standin(number, name) {
             Ok(()) => {
+                self.standin_save();
                 self.standin_say(aurora_i18n::tr!("standin-named", number = number, name = name));
                 true
             }
@@ -408,6 +525,7 @@ impl App {
         if let Some(number) = self.standins.viewing.take()
             && let Some(position) = self.world.standin_place(number)
         {
+            self.world.set_standin_view(number, self.camera.view_record());
             self.standins.views.insert(number, (self.camera.clone(), position));
         }
     }
@@ -421,7 +539,10 @@ impl App {
                 self.camera = view.clone();
                 self.camera.snap();
             }
-            _ => self.camera.default_view(),
+            _ => match self.world.standin_view(number) {
+                Some(view) => self.camera.apply_view_record(view),
+                None => self.camera.default_view(),
+            },
         }
         self.standins.viewing = Some(number);
     }
@@ -495,7 +616,90 @@ impl App {
     }
 
     /// Once a frame, after the movement.
+    /// Scripted runs keep nothing, but for the two that test keeping.
+    fn standin_persists(&self) -> bool {
+        !self.demo || matches!(Self::demo_mode().as_deref(), None | Some("save" | "restore"))
+    }
+
+    /// Once in the world, bring in what was kept for this account and grid.
+    fn standin_load(&mut self) {
+        if self.world.standins_loaded() || !self.world.standins_ready() {
+            return;
+        }
+        // (nothing of an earlier login's)
+        self.standins.store = None;
+        self.standins.saved = None;
+        self.standins.views.clear();
+        self.standins.viewing = None;
+        let mut kept = Saved::default();
+        if self.standin_persists() {
+            let grid = crate::world::social_history::grid_key(&self.settings.grid, &self.settings.custom_login_uri);
+            let path = store::path(&crate::settings::account_dir(&self.world.agent_id), &grid);
+            match store::load(&path) {
+                Loaded::Ok(saved) => {
+                    kept = saved;
+                    self.standins.store = Some(path);
+                }
+                Loaded::SetAside => {
+                    self.standin_say(aurora_i18n::tr!("standin-file-bad"));
+                    self.standins.store = Some(path);
+                }
+                Loaded::LeaveAlone => self.standin_say(aurora_i18n::tr!("standin-file-left")),
+            }
+        }
+        self.world.restore_standins(kept);
+    }
+
+    /// Write the file if what it should hold has changed.
+    fn standin_save(&mut self) {
+        let Some(path) = self.standins.store.clone().filter(|_| self.world.standins_loaded()) else {
+            return;
+        };
+        if let Some(number) = self.world.adopted_standin() {
+            self.world.set_standin_view(number, self.camera.view_record());
+        }
+        let mut kept = self.world.saved_standins();
+        kept.grid = self.standin_grid().1;
+        let Ok(text) = serde_json::to_string_pretty(&kept) else {
+            return;
+        };
+        if self.standins.saved.as_ref() != Some(&text) {
+            match store::save(&path, &text) {
+                Ok(()) => self.standins.saved = Some(text),
+                Err(e) => log::warn!("stand-ins not saved: {e}"),
+            }
+        }
+    }
+
+    fn standin_report_arrival(&mut self) {
+        let Some(arrival) = self.world.take_standin_arrival() else {
+            return;
+        };
+        let names = |numbers: &[u32]| {
+            numbers
+                .iter()
+                .map(|&n| {
+                    let name = self.world.standin_name(n).unwrap_or_default();
+                    if self.world.standin_hidden(n) {
+                        format!("{name} ({})", aurora_i18n::tr!("standin-is-hidden"))
+                    } else {
+                        name
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let (came, found) = (names(&arrival.came), names(&arrival.found));
+        if !came.is_empty() {
+            self.standin_say(aurora_i18n::tr!("standin-came", names = came.as_str()));
+        }
+        if !found.is_empty() {
+            self.standin_say(aurora_i18n::tr!("standin-found", names = found.as_str()));
+        }
+    }
+
     pub(super) fn standin_frame(&mut self, dt: f32) {
+        self.standin_load();
         match self.world.update_standins(dt) {
             Some(Change::Released(number)) => {
                 let name = self.world.standin_name(number).unwrap_or_default();
@@ -519,7 +723,13 @@ impl App {
                 self.standin_say(aurora_i18n::tr!("standin-not-sent", action = name));
             }
         }
+        self.standin_report_arrival();
         self.standin_demo();
+        self.standins.since_save += dt;
+        if self.standins.since_save >= 1.0 {
+            self.standins.since_save = 0.0;
+            self.standin_save();
+        }
     }
 
     fn demo_mode() -> Option<String> {
@@ -556,6 +766,41 @@ impl App {
         Some(self.world.objects.get(index)?.position)
     }
 
+    /// `AURORA_DEMO_STANDINS=save`, then `=restore` in a second run: three are
+    /// made, named, hidden and kept; the next run finds them.
+    fn standin_demo_store(&mut self, save: bool) {
+        if self.standins.demo.start.is_some() || self.frame_count < 600 || !self.world.standins_loaded() {
+            return;
+        }
+        self.standin_demo_clips();
+        if save {
+            for (number, ..) in self.world.standin_list() {
+                let _ = self.world.remove_standin(number);
+            }
+            let made: Vec<u32> = (0..3).filter_map(|_| self.world.new_standin(false).ok()).collect();
+            if made.len() < 3 {
+                return;
+            }
+            let ok = self.world.rename_standin(made[1], "Rose").is_ok()
+                && self.world.set_standin_hidden(made[2], true).is_ok()
+                && self.world.set_standin_follow(made[0], true).is_ok();
+            self.demo_check(ok, "three made, one named, one hidden");
+            self.standin_save();
+            let written = self.standins.saved.is_some();
+            self.demo_check(written, "kept on disk");
+        } else {
+            let list = self.world.standin_list();
+            self.demo_check(list.len() == 3, &format!("three found again ({})", list.len()));
+            let rose = self.world.find_standin("Rose");
+            self.demo_check(rose.is_some_and(|n| self.standin_position(n).is_some()), "Rose is here");
+            let hidden = list.iter().filter(|s| self.world.standin_hidden(s.0)).count();
+            self.demo_check(hidden == 1, "one still hidden");
+        }
+        self.standins.demo.start = Some(self.frame_count);
+        let verdict = if self.standins.demo.failures == 0 { "PASS" } else { "FAIL" };
+        log::info!("demo standins: {verdict} ({} failures)", self.standins.demo.failures);
+    }
+
     /// `AURORA_DEMO_STANDINS=walk`: five are made, one is adopted, walked,
     /// seen to leave us where we are and to send nothing, then released.
     /// `=stress`: eight, adopted and released in turn for 1200 frames, then
@@ -567,6 +812,10 @@ impl App {
         let Some(mode) = Self::demo_mode() else {
             return;
         };
+        if mode == "save" || mode == "restore" {
+            self.standin_demo_store(mode == "save");
+            return;
+        }
         let frame = self.frame_count;
         let stress = mode == "stress";
         let Some(start) = self.standins.demo.start else {
@@ -652,7 +901,7 @@ impl App {
                 let deleted = self.delete_standin(4).is_ok() && self.world.find_standin("4").is_none();
                 self.demo_check(deleted, "deleted");
                 let _ = self.hide_standin(5, true);
-                self.standin_command(StandInCommand::List);
+                self.standin_command(StandInCommand::List { all: false });
             }
             285 => {
                 let at = self

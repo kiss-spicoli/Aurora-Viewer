@@ -212,12 +212,16 @@ pub enum StandInCommand {
     /// Each `String` first names a stand-in by its number or its name.
     Adopt(String),
     Release,
+    /// By number or name, or as `grid/sim/{number|name}`.
     Delete(String),
     Hide(String),
     Reveal(String),
     Rename(String, String),
     Follow(String, bool),
-    List,
+    /// Those of the region we are in; `all`: of every grid and region.
+    List {
+        all: bool,
+    },
     Usage,
 }
 
@@ -232,7 +236,11 @@ impl StandInCommand {
             },
             Some("adopt") => who(i).map(Self::Adopt),
             Some("release") => Some(Self::Release),
-            Some("delete" | "remove") => who(i).map(Self::Delete),
+            // (a region's name may hold spaces)
+            Some("delete" | "remove") => {
+                let words: Vec<&str> = std::iter::from_fn(|| i.word()).collect();
+                (!words.is_empty()).then(|| Self::Delete(words.join(" ")))
+            }
             Some("hide") => who(i).map(Self::Hide),
             Some("reveal") => who(i).map(Self::Reveal),
             Some("rename") => who(i).and_then(|n| who(i).map(|name| Self::Rename(n, name))),
@@ -241,7 +249,11 @@ impl StandInCommand {
                 Some("off") => Some(Self::Follow(n, false)),
                 _ => None,
             }),
-            Some("list") => Some(Self::List),
+            Some("list") => match i.word() {
+                None => Some(Self::List { all: false }),
+                Some("all") => Some(Self::List { all: true }),
+                _ => None,
+            },
             _ => None,
         };
         command.unwrap_or(Self::Usage)
@@ -590,7 +602,9 @@ mod tests {
             ("/standin rename 2 Rose", S::Rename("2".into(), "Rose".into())),
             ("/standin follow 2 on", S::Follow("2".into(), true)),
             ("/standin follow Rose off", S::Follow("Rose".into(), false)),
-            ("/standin list", S::List),
+            ("/standin list", S::List { all: false }),
+            ("/standin list all", S::List { all: true }),
+            ("/standin delete agni/Aurora Plaza/Rose", S::Delete("agni/Aurora Plaza/Rose".into())),
             ("/standin", S::Usage),
             ("/standin rename 2", S::Usage),
             ("/standin new later", S::Usage),

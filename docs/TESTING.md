@@ -4374,7 +4374,7 @@ To check with these scenarios:
 | `AURORA_DEMO_BLENDER_PORT=<1024..65535>` | Private loopback port for the Blender demo; use the same `--port` in the native bridge script to avoid already-open Blender clients |
 | `AURORA_DEMO_ANIMESH_TRIS=<n>` | Triangles added to the demo's rigged mesh |
 | `AURORA_DEMO_IK_EDIT=<mode>` | Local pose and animation editor (IK Edit, Poser, native animation creation) |
-| `AURORA_DEMO_STANDINS=walk\|stress` | Local stand-ins: made, adopted, walked and released, each step checked and logged (see Details) |
+| `AURORA_DEMO_STANDINS=walk\|stress\|save\|restore` | Local stand-ins: made, adopted, walked and released, each step checked and logged (see Details) |
 | `AURORA_DEMO_COUPLE=1\|leave\|clip\|hover\|mirror` | The animation editor's couple mode with a partner who accepts (see Details) |
 | `AURORA_DEMO_CLOUD=1` | Avatar loading clouds |
 | `AURORA_DEMO_CLASSIC=1` | Classic avatars: shapes and bakes with alpha |
@@ -4538,6 +4538,10 @@ That ignored test creates and removes its own isolated profile.
   variants select a corresponding Bento joint. Capture 620: grouped bone
   list, parent-local numeric controls, markers and native save/load/import
   actions. Prefer the dedicated `AURORA_DEMO_POSER` scenarios below. See [Poser](POSER.md).
+- **`AURORA_DEMO_STANDINS=save`, then `=restore`**: the first run makes three
+  stand-ins, names one, hides one and keeps them; the second checks they are
+  found again. The file is in the demo's own settings folder. `walk` and
+  `stress` keep nothing.
 - **`AURORA_DEMO_STANDINS=walk|stress`**: from frame 600, stand-ins are
   made through the same calls as `/standin`. `walk` makes five, adopts the
   first, walks it for 120 frames, checks that our avatar did not move, that

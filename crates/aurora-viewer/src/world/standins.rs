@@ -13,9 +13,12 @@
 //! avatar ([`World::own_agent`]). The app holds the network while one is
 //! adopted (`aurora_net::hold`).
 //!
-//! Each keeps its own place, heading and flight as long as the viewer runs.
-//! One adopted at most; up to [`MAX_STANDINS`] present.
+//! Each keeps its own place, heading and flight; they are kept on disk
+//! (`store.rs`) and found again in their region. One adopted at most; up to
+//! [`MAX_STANDINS`].
 
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 use std::time::Instant;
 
 use glam::{Quat, Vec3};
@@ -25,6 +28,12 @@ use super::objects::{ObjKey, PREVIEW_REGION};
 use super::{PlayingAnimation, RegionHandle, World};
 use crate::agent::{AgentState, MoveInput};
 use crate::own_motion::{ANIM_FLY, ANIM_HOVER, ANIM_RUN, ANIM_STAND, ANIM_WALK};
+
+pub mod store;
+use store::{Saved, SavedStandIn};
+
+/// Our outfit has to stay the same this long before stand-ins are redressed (s).
+const OUTFIT_SETTLE: f32 = 0.5;
 
 pub const MAX_STANDINS: usize = 40;
 /// A duplicate is not put within this of another stand-in (m).
@@ -58,6 +67,10 @@ pub struct StandIn {
     playing: Vec<PlayingAnimation>,
     /// Where it was from us when we left, to arrive the same way.
     offset: Option<Vec3>,
+    /// The camera view last had on it.
+    view: Option<[f32; 3]>,
+    /// The name of its region.
+    sim: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -69,6 +82,28 @@ pub struct StandIns {
     /// Adopted when we left on a teleport: adopted again on arrival.
     resume: Option<u32>,
     last_number: u32,
+    /// Those kept on disk have been brought in (or there is no file).
+    loaded: bool,
+    /// We have been out of the world since the last report.
+    in_transit: bool,
+    /// The region last reported on.
+    reported: Option<RegionHandle>,
+    /// Followers brought along and not reported yet.
+    came: Vec<u32>,
+    arrival: Option<Arrival>,
+    /// What we wear, how long it has not changed, and what stand-ins wear.
+    seen: u64,
+    seen_for: f32,
+    dressed: u64,
+}
+
+/// What an arrival in a region found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Arrival {
+    /// Followers that came with us.
+    pub came: Vec<u32>,
+    /// Those that were here already.
+    pub found: Vec<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -375,7 +410,7 @@ impl World {
             return Err(Refusal::NotReady);
         };
         let number = self.standins.last_number + 1;
-        let id = Uuid::from_u128(self.agent_id.as_u128() ^ 0x7374_616e_6469_6e00_0000_0000_0000_0000 ^ u128::from(number));
+        let id = self.standin_uuid(number);
         self.standins.list.push(StandIn {
             number,
             id,
@@ -389,6 +424,8 @@ impl World {
             drawn: false,
             playing: vec![PlayingAnimation::from_signal(ANIM_STAND, 1, Instant::now(), None)],
             offset: None,
+            view: None,
+            sim: None,
         });
         self.standins.last_number = number;
         let index = self.standins.list.len() - 1;
@@ -403,7 +440,12 @@ impl World {
         let s = &self.standins.list[index];
         let (id, first, position, rotation) = (s.id, FIRST_LOCAL + s.slot * LOCALS_EACH, s.agent.position, s.agent.body_rotation());
         let drawn = self.copy_own_avatar(id, first, position, rotation, false).is_some();
-        self.standins.list[index].drawn = drawn;
+        let sim = self.regions.get(&self.standins.list[index].region).map(|r| r.name.clone());
+        let s = &mut self.standins.list[index];
+        s.drawn = drawn;
+        if let Some(sim) = sim.filter(|n| !n.is_empty()) {
+            s.sim = Some(sim);
+        }
         drawn
     }
 
@@ -534,8 +576,185 @@ impl World {
     /// Once a frame: move what is drawn, keep the logged-in avatar's own
     /// motion going while another is driven, and carry out what a teleport or
     /// a change of region does to each.
+    /// Whether our avatar is there to copy, so that kept ones can come in.
+    pub fn standins_ready(&self) -> bool {
+        self.arrived()
+    }
+
+    pub fn standins_loaded(&self) -> bool {
+        self.standins.loaded
+    }
+
+    /// Bring in the kept ones, after those already here. Entries that cannot
+    /// be kept (a number taken, a place that is not one, past the limit) are
+    /// left out.
+    pub fn restore_standins(&mut self, saved: Saved) {
+        self.standins.loaded = true;
+        for kept in saved.standins {
+            let position = Vec3::from_array(kept.position);
+            if self.standins.position_of(kept.number).is_some() || !position.is_finite() || !kept.yaw.is_finite() {
+                continue;
+            }
+            let Ok(slot) = self.free_slot() else { break };
+            let mut agent = AgentState::standing_at(position, kept.yaw);
+            agent.flying = kept.flying;
+            self.standins.list.push(StandIn {
+                number: kept.number,
+                id: self.standin_uuid(kept.number),
+                slot,
+                follows_teleport: kept.follows,
+                agent,
+                region: kept.region,
+                unsettled: false,
+                name: None,
+                hidden: kept.hidden,
+                drawn: false,
+                playing: vec![PlayingAnimation::from_signal(ANIM_STAND, 1, Instant::now(), None)],
+                offset: None,
+                view: kept.view.filter(|v| v.iter().all(|x| x.is_finite())),
+                sim: kept.sim,
+            });
+            self.standins.last_number = self.standins.last_number.max(kept.number);
+            if let Some(name) = kept.name {
+                // (one that no longer passes the rules is dropped)
+                let _ = self.rename_standin(kept.number, &name);
+            }
+        }
+        self.standins.last_number = self.standins.last_number.max(saved.last_number);
+    }
+
+    /// What is kept of them.
+    pub fn saved_standins(&self) -> Saved {
+        let standins = self
+            .standins
+            .list
+            .iter()
+            .map(|s| {
+                let state = if self.standins.adopted == Some(s.number) {
+                    &self.agent
+                } else {
+                    &s.agent
+                };
+                SavedStandIn {
+                    number: s.number,
+                    name: s.name.clone(),
+                    hidden: s.hidden,
+                    follows: s.follows_teleport,
+                    region: s.region,
+                    sim: s.sim.clone(),
+                    position: state.position.to_array(),
+                    yaw: state.yaw,
+                    flying: state.flying,
+                    view: s.view,
+                }
+            })
+            .collect();
+        Saved {
+            version: store::VERSION,
+            grid: String::new(),
+            last_number: self.standins.last_number,
+            standins,
+        }
+    }
+
+    pub fn standin_sim(&self, number: u32) -> Option<String> {
+        self.standins.position_of(number).and_then(|i| self.standins.list[i].sim.clone())
+    }
+
+    /// Whether it is in the region we are in.
+    pub fn standin_here(&self, number: u32) -> bool {
+        self.standins
+            .position_of(number)
+            .is_some_and(|i| Some(self.standins.list[i].region) == self.main_region)
+    }
+
+    pub fn standin_view(&self, number: u32) -> Option<[f32; 3]> {
+        self.standins.position_of(number).and_then(|i| self.standins.list[i].view)
+    }
+
+    pub fn set_standin_view(&mut self, number: u32, view: Option<[f32; 3]>) {
+        if let Some(i) = self.standins.position_of(number) {
+            self.standins.list[i].view = view;
+        }
+    }
+
+    pub fn take_standin_arrival(&mut self) -> Option<Arrival> {
+        self.standins.arrival.take()
+    }
+
+    fn standin_uuid(&self, number: u32) -> Uuid {
+        Uuid::from_u128(self.agent_id.as_u128() ^ 0x7374_616e_6469_6e00_0000_0000_0000_0000 ^ u128::from(number))
+    }
+
+    /// What we wear, as a copy of us would take it.
+    fn outfit_signature(&self) -> u64 {
+        let Some(own) = self.objects.index_of_uuid(&self.agent_id) else {
+            return 0;
+        };
+        let mut worn: Vec<(Uuid, usize)> = self
+            .objects
+            .subtree(own)
+            .into_iter()
+            .skip(1)
+            .filter_map(|i| self.objects.get(i))
+            .filter(|o| !super::avatar_cache::is_copy(o.key) && !(31..=38).contains(&o.attachment_point()))
+            .map(|o| {
+                let material = self.gltf_overrides.get(&o.key).map_or(0, |m| Arc::as_ptr(m).cast::<u8>() as usize);
+                (o.full_id, material)
+            })
+            .collect();
+        worn.sort_unstable();
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        worn.hash(&mut hasher);
+        hasher.finish()
+    }
+
+    /// Once a change of outfit has settled, take the stand-ins off the screen:
+    /// they are drawn again, dressed anew, in the same update.
+    fn redress_standins(&mut self, dt: f32) {
+        let worn = self.outfit_signature();
+        if worn != self.standins.seen {
+            self.standins.seen = worn;
+            self.standins.seen_for = 0.0;
+            return;
+        }
+        self.standins.seen_for += dt;
+        if self.standins.seen_for >= OUTFIT_SETTLE && self.standins.dressed != worn {
+            self.standins.dressed = worn;
+            for index in 0..self.standins.list.len() {
+                self.undraw_standin(index);
+            }
+        }
+    }
+
+    fn report_arrival(&mut self) {
+        let main = self.main_region;
+        if !self.standins.in_transit && self.standins.reported == main {
+            return;
+        }
+        self.standins.in_transit = false;
+        self.standins.reported = main;
+        let came = std::mem::take(&mut self.standins.came);
+        let found: Vec<u32> = self
+            .standins
+            .list
+            .iter()
+            .filter(|s| Some(s.region) == main && !came.contains(&s.number))
+            .map(|s| s.number)
+            .collect();
+        if !came.is_empty() || !found.is_empty() {
+            self.standins.arrival = Some(Arrival { came, found });
+        }
+    }
+
     pub fn update_standins(&mut self, dt: f32) -> Option<Change> {
+        if !self.arrived() {
+            self.standins.in_transit = true;
+        }
         if self.standins.list.is_empty() {
+            if self.arrived() {
+                self.report_arrival();
+            }
             return None;
         }
         if self.standins.adopted.is_some() {
@@ -555,6 +774,9 @@ impl World {
                 self.standins.resume = Some(number);
             }
             return Some(Change::Released(number));
+        }
+        if arrived {
+            self.redress_standins(dt);
         }
         let ours = self.own_agent().position;
         for index in 0..self.standins.list.len() {
@@ -585,16 +807,23 @@ impl World {
                 if let Some(region) = main {
                     s.region = region;
                 }
+                let number = s.number;
+                self.standins.came.push(number);
             }
             let s = &self.standins.list[index];
+            // (a kept follower of another region stays there)
+            if Some(s.region) != main {
+                continue;
+            }
             if s.hidden && self.standins.adopted != Some(s.number) {
                 continue;
             }
-            if self.standins.list[index].drawn {
+            if self.standins.list[index].drawn || self.draw_standin(index) {
                 self.place_standin(index);
-            } else {
-                self.draw_standin(index);
             }
+        }
+        if arrived {
+            self.report_arrival();
         }
         if arrived
             && let Some(number) = self.standins.resume
@@ -745,6 +974,8 @@ mod tests {
                 drawn: false,
                 playing: Vec::new(),
                 offset: None,
+                view: None,
+                sim: None,
             })
             .collect();
         assert_eq!(w.new_standin(false), Err(Refusal::Full));
@@ -890,6 +1121,73 @@ mod tests {
                 assert!(apart > CLEARANCE, "#{one} and #{other}: {apart} m");
             }
         }
+    }
+
+    #[test]
+    fn kept_standins_come_back_in_their_region_and_are_reported() {
+        let mut w = world();
+        let home = w.main_region.expect("region");
+        let rose = w.new_standin(true).expect("made");
+        let other = w.new_standin(false).expect("made");
+        w.rename_standin(rose, "Rose").expect("named");
+        w.set_standin_hidden(other, true).expect("hidden");
+        w.set_standin_view(rose, Some([0.5, 0.1, 2.0]));
+        let kept = w.saved_standins();
+        let text = serde_json::to_string(&kept).expect("serialised");
+
+        // another session, starting in another region
+        let mut w = world();
+        w.main_region = Some(home + 1);
+        w.restore_standins(serde_json::from_str(&text).expect("read back"));
+        w.update_standins(0.02);
+        assert_eq!(w.take_standin_arrival(), None, "none here");
+        assert!(w.standin_list().iter().all(|s| !s.3), "a follower stays where kept");
+        assert_eq!(w.saved_standins(), kept);
+        // going there finds them
+        w.main_region = Some(home);
+        w.teleporting = true;
+        w.update_standins(0.02);
+        w.teleporting = false;
+        w.update_standins(0.02);
+        let arrival = w.take_standin_arrival().expect("reported");
+        assert_eq!((arrival.came, arrival.found), (vec![], vec![rose, other]));
+        assert_eq!(w.find_standin("rose"), Some(rose));
+        assert_eq!(w.standin_view(rose), Some([0.5, 0.1, 2.0]));
+        // then the follower comes along and is said to
+        w.teleporting = true;
+        w.update_standins(0.02);
+        w.main_region = Some(home + 1);
+        w.teleporting = false;
+        w.update_standins(0.02);
+        let arrival = w.take_standin_arrival().expect("reported");
+        assert_eq!((arrival.came, arrival.found), (vec![rose], vec![]));
+        assert_eq!(w.new_standin(false), Ok(other + 1), "numbers go on");
+    }
+
+    #[test]
+    fn a_change_of_outfit_and_material_overrides_reach_standins() {
+        let mut w = world();
+        let n = w.new_standin(false).expect("made");
+        let region = w.main_region.expect("region");
+        let own = w.objects.index_of_uuid(&w.agent_id).expect("us");
+        let hat = w.objects.index_of_uuid(&Uuid::from_u128(u128::from(HAT))).expect("hat");
+        let hat_key = w.objects.get(hat).expect("hat").key;
+        w.gltf_overrides.insert(hat_key, Arc::from(Vec::new()));
+        let mut glove = super::super::mirror::copy_of(w.objects.get(hat).expect("hat"), Uuid::from_u128(70_002), 70_002, 0);
+        glove.parent_id = w.objects.get(own).expect("us").key.local_id;
+        glove.state = 3 << 4;
+        w.apply(aurora_net::NetEvent::ObjectUpdates {
+            handle: region,
+            objects: vec![glove],
+        });
+        for _ in 0..5 {
+            w.update_standins(0.2);
+        }
+        let id = w.standin_id(n).expect("listed");
+        let idx = w.objects.index_of_uuid(&id).expect("drawn");
+        let children = w.objects.children_of(&w.objects.get(idx).expect("object").key).to_vec();
+        assert_eq!(children.len(), 2, "hat and glove");
+        assert!(w.gltf_overrides.keys().any(|k| k.region == PREVIEW_REGION), "override copied");
     }
 
     #[test]
