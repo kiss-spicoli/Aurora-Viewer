@@ -1191,6 +1191,18 @@ mod tests {
     }
 
     #[test]
+    fn our_global_place_does_not_follow_the_standin() {
+        let mut w = world();
+        let ours = w.agent_global();
+        let n = w.new_standin(false).expect("made");
+        w.adopt_standin(n).expect("adopted");
+        for _ in 0..30 {
+            w.drive_standin(&walk(), false, None, 0.033, true);
+        }
+        assert_eq!(w.agent_global(), ours);
+    }
+
+    #[test]
     fn a_standin_stands_on_the_floor_given() {
         let mut w = world();
         let n = w.new_standin(false).expect("made");

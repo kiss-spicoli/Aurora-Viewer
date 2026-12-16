@@ -49,6 +49,19 @@ pub fn allowed_while_held(cmd: &NetCommand) -> bool {
     )
 }
 
+/// Web requests the viewer makes itself, past the command channel, that act
+/// for the avatar: refused while held. Others are reads or act for the user;
+/// `web_guard.rs` lists them all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WebUse {
+    /// A snapshot posted to the web profile.
+    ProfileUpload,
+    /// The region told that a media face shows another page.
+    MediaNavigate,
+    /// Mouse, wheel or keys into a media face.
+    MediaInput,
+}
+
 /// The controls sent while held: standing still, looking where it looked.
 /// Flight is kept, or a flying avatar would fall.
 pub fn idle(mut c: AgentControls) -> AgentControls {
@@ -69,6 +82,15 @@ struct State {
     /// Names dropped since the hold began, and those not reported yet.
     dropped: BTreeSet<String>,
     unreported: Vec<String>,
+}
+
+impl State {
+    fn note(&mut self, name: String) {
+        if self.dropped.insert(name.clone()) {
+            log::info!("stand-in adopted: {name} not sent");
+            self.unreported.push(name);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -102,11 +124,17 @@ impl Gate {
         if !s.held || allowed_while_held(cmd) {
             return true;
         }
-        let name = name(cmd);
-        if s.dropped.insert(name.clone()) {
-            log::info!("stand-in adopted: {name} not sent");
-            s.unreported.push(name);
+        s.note(name(cmd));
+        false
+    }
+
+    /// `pass` for a web request.
+    pub fn pass_web(&self, what: WebUse) -> bool {
+        let mut s = self.0.lock();
+        if !s.held {
+            return true;
         }
+        s.note(format!("{what:?}"));
         false
     }
 
@@ -139,6 +167,18 @@ mod tests {
         assert!(gate.take_dropped().is_empty());
         gate.release();
         assert!(gate.pass(&NetCommand::TeleportHome));
+    }
+
+    #[test]
+    fn held_gate_refuses_each_web_use_and_reports_it_once() {
+        let gate = Gate::default();
+        let uses = [WebUse::ProfileUpload, WebUse::MediaNavigate, WebUse::MediaInput];
+        assert!(uses.iter().all(|&u| gate.pass_web(u)));
+        gate.hold();
+        assert!(uses.iter().all(|&u| !gate.pass_web(u) && !gate.pass_web(u)));
+        assert_eq!(gate.take_dropped(), ["ProfileUpload", "MediaNavigate", "MediaInput"]);
+        gate.release();
+        assert!(uses.iter().all(|&u| gate.pass_web(u)));
     }
 
     #[test]

@@ -700,6 +700,10 @@ impl App {
 
     pub(super) fn standin_frame(&mut self, dt: f32) {
         self.standin_load();
+        self.media.gate = self.net.web_gate();
+        let held = self.net.held();
+        self.egui_ctx
+            .data_mut(|d| d.insert_temp(egui::Id::unique(crate::ui::web_view::ACTS_AS_YOU), held));
         match self.world.update_standins(dt) {
             Some(Change::Released(number)) => {
                 let name = self.world.standin_name(number).unwrap_or_default();

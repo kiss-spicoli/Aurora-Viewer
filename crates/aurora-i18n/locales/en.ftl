@@ -17787,3 +17787,4 @@ standin-found = Stand-ins found here: { $names }
 standin-file-bad = The saved stand-ins could not be read and were set aside.
 standin-file-left = The saved stand-ins are left as they are; nothing will be saved.
 standin-none-here = No stand-ins here. /standin list all shows every grid and region.
+standin-web-acts-as-you = You are driving a stand-in: this page still acts as you.

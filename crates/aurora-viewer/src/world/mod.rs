@@ -2070,7 +2070,8 @@ impl World {
     /// Our global position (meters), for picks.
     pub fn agent_global(&self) -> Option<glam::DVec3> {
         let (x, y) = self.main_origin()?;
-        let p = self.agent.position;
+        // the logged-in avatar's, whoever is driven
+        let p = self.own_agent().position;
         Some(glam::DVec3::new(x as f64 + p.x as f64, y as f64 + p.y as f64, p.z as f64))
     }
 

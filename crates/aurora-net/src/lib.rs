@@ -87,6 +87,8 @@ pub mod url_floater;
 pub mod user_info;
 pub mod viewer_stats;
 pub mod voice_moderation;
+#[cfg(test)]
+mod web_guard;
 pub mod worn_trace;
 pub mod xmlrpc;
 
@@ -123,7 +125,7 @@ pub struct NetClient {
     rt: tokio::runtime::Runtime,
     cmd_tx: mpsc::UnboundedSender<NetCommand>,
     /// What may leave while a local stand-in is driven (hold.rs).
-    gate: hold::Gate,
+    gate: std::sync::Arc<hold::Gate>,
     /// Events of the session, each with the time the network side sent it.
     pub events: crossbeam_channel::Receiver<(std::time::Instant, NetEvent)>,
     pub controls: Arc<Mutex<AgentControls>>,
@@ -386,7 +388,7 @@ impl NetClient {
         Ok(NetClient {
             rt,
             cmd_tx,
-            gate: hold::Gate::default(),
+            gate: Default::default(),
             events: ev_rx,
             controls,
             pushed_controls: Mutex::new(AgentControls::default()),
@@ -471,6 +473,16 @@ impl NetClient {
             let still = hold::idle(*self.controls.lock());
             self.write_controls(still);
         }
+    }
+
+    /// The gate, for what makes web requests of its own.
+    pub fn web_gate(&self) -> std::sync::Arc<hold::Gate> {
+        self.gate.clone()
+    }
+
+    /// Whether a web request acting for the avatar may be made.
+    pub fn pass_web(&self, what: hold::WebUse) -> bool {
+        self.gate.pass_web(what)
     }
 
     pub fn release_hold(&self) {

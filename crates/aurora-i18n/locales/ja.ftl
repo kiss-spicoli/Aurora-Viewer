@@ -17570,3 +17570,4 @@ standin-found = ここで見つかったスタンドイン：{ $names }
 standin-file-bad = 保存されたスタンドインを読み込めないため、退避しました。
 standin-file-left = 保存されたスタンドインはそのまま残し、今回は保存しません。
 standin-none-here = ここにスタンドインはありません。/standin list all で全グリッド・全リージョンを表示します。
+standin-web-acts-as-you = スタンドインを操作中です。このページではあなた本人として扱われます。
