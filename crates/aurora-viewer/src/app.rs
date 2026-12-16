@@ -16716,6 +16716,7 @@ impl App {
         self.crash_state(&gfx.renderer, &gfx.window);
         self.gpu_stall_frame(&gfx.renderer);
         self.gfx = Some(gfx);
+        self.standin_demo_click();
         if let Some(safe) = self.gpu_stall.recover.take() {
             if !self.recover_from_gpu_loss(event_loop, safe) {
                 crate::crash::gpu_lost();
@@ -23229,6 +23230,7 @@ impl App {
                 }
                 self.toolbar_notecard_ui(&ctx, &p);
                 self.object_menu_ui(&ctx, &p);
+                self.standin_windows(&ctx, &p);
                 self.avatar_textures.show(&ctx, &p, &self.world, &self.ui_images);
                 self.object_profile_window(&ctx, &p);
 

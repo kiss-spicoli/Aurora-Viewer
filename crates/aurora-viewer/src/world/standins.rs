@@ -77,7 +77,6 @@ pub enum Refusal {
     NoSuchStandIn,
     /// It waits in another region, or is not drawn yet.
     NotHere,
-    Hidden,
     /// Not one word, too long, or a number.
     BadName,
     NameTaken,
@@ -149,6 +148,48 @@ impl World {
             self.standins.real = Some(real);
         }
         out
+    }
+
+    /// Where its state has it, drawn or not.
+    pub fn standin_place(&self, number: u32) -> Option<Vec3> {
+        let index = self.standins.position_of(number)?;
+        Some(if self.standins.adopted == Some(number) {
+            self.agent.position
+        } else {
+            self.standins.list[index].agent.position
+        })
+    }
+
+    /// Whether it flies, and how far it is from our avatar when it is in our
+    /// region.
+    pub fn standin_state(&self, number: u32) -> Option<(bool, Option<f32>)> {
+        let index = self.standins.position_of(number)?;
+        let s = &self.standins.list[index];
+        let state = if self.standins.adopted == Some(number) {
+            &self.agent
+        } else {
+            &s.agent
+        };
+        let away = (Some(s.region) == self.main_region).then(|| state.position.distance(self.own_agent().position));
+        Some((state.flying, away))
+    }
+
+    /// A hidden one can be adopted: it is shown for as long as it is.
+    pub fn can_adopt(&self, number: u32) -> Result<(), Refusal> {
+        let index = self.standins.position_of(number).ok_or(Refusal::NoSuchStandIn)?;
+        let s = &self.standins.list[index];
+        let can_show = s.hidden && self.arrived() && Some(s.region) == self.main_region;
+        if s.drawn || can_show { Ok(()) } else { Err(Refusal::NotHere) }
+    }
+
+    pub fn standin_number(&self, id: &Uuid) -> Option<u32> {
+        self.standins.by_id(id).map(|s| s.number)
+    }
+
+    pub fn standin_follows(&self, number: u32) -> bool {
+        self.standins
+            .position_of(number)
+            .is_some_and(|i| self.standins.list[i].follows_teleport)
     }
 
     pub fn standin_name(&self, number: u32) -> Option<String> {
@@ -255,32 +296,73 @@ impl World {
         if !self.arrived() {
             return Err(Refusal::NotReady);
         }
-        let Some(region) = self.main_region else {
-            return Err(Refusal::NotReady);
-        };
-        if self.standins.list.len() >= MAX_STANDINS {
-            return Err(Refusal::Full);
-        }
-        let slot = (0..MAX_STANDINS as u32)
-            .find(|slot| self.standins.list.iter().all(|s| s.slot != *slot))
-            .ok_or(Refusal::Full)?;
-        let number = self.standins.last_number + 1;
+        let slot = self.free_slot()?;
         let facing = self.agent.body_rotation();
         // rows of five in front, clear of one another
         let at = Vec3::new(2.0 + (slot / 5) as f32 * 1.2, ((slot % 5) as f32 - 2.0) * 1.0, 0.0);
         let position = self.agent.position + facing * at;
         let yaw = self.agent.yaw + std::f32::consts::PI;
+        self.insert_standin(slot, AgentState::standing_at(position, yaw), follows_teleport, false)
+    }
+
+    /// Another beside `number`, facing the same way, flying if it flies and
+    /// following if it follows. (Stage 1: dressed as we are now.)
+    pub fn duplicate_standin(&mut self, number: u32) -> Result<u32, Refusal> {
+        if !self.arrived() {
+            return Err(Refusal::NotReady);
+        }
+        let index = self.standins.position_of(number).ok_or(Refusal::NoSuchStandIn)?;
+        let adopted = self.standins.adopted == Some(number);
+        let source = &self.standins.list[index];
+        if Some(source.region) != self.main_region {
+            return Err(Refusal::NotHere);
+        }
+        let (follows, name) = (source.follows_teleport, source.name.clone());
+        let state = if adopted { &self.agent } else { &source.agent };
+        let position = state.position + state.body_rotation() * Vec3::new(0.0, 1.0, 0.0);
+        let (yaw, flying) = (state.yaw, state.flying);
+        let slot = self.free_slot()?;
+        let mut copy = AgentState::standing_at(position, yaw);
+        copy.flying = flying;
+        let new = self.insert_standin(slot, copy, follows, false)?;
+        if let Some(name) = name {
+            // "Rose-2", "Rose-3"…, cut so that the whole stays a name
+            let stem: String = name.chars().take(MAX_NAME - 4).collect();
+            if let Some(free) = (2..=MAX_STANDINS + 1)
+                .map(|i| format!("{stem}-{i}"))
+                .find(|n| self.find_standin(n).is_none())
+            {
+                self.rename_standin(new, &free)?;
+            }
+        }
+        Ok(new)
+    }
+
+    fn free_slot(&self) -> Result<u32, Refusal> {
+        if self.standins.list.len() >= MAX_STANDINS {
+            return Err(Refusal::Full);
+        }
+        (0..MAX_STANDINS as u32)
+            .find(|slot| self.standins.list.iter().all(|s| s.slot != *slot))
+            .ok_or(Refusal::Full)
+    }
+
+    fn insert_standin(&mut self, slot: u32, agent: AgentState, follows_teleport: bool, hidden: bool) -> Result<u32, Refusal> {
+        let Some(region) = self.main_region else {
+            return Err(Refusal::NotReady);
+        };
+        let number = self.standins.last_number + 1;
         let id = Uuid::from_u128(self.agent_id.as_u128() ^ 0x7374_616e_6469_6e00_0000_0000_0000_0000 ^ u128::from(number));
         self.standins.list.push(StandIn {
             number,
             id,
             slot,
             follows_teleport,
-            agent: AgentState::standing_at(position, yaw),
+            agent,
             region,
             unsettled: true,
             name: None,
-            hidden: false,
+            hidden,
             drawn: false,
             playing: vec![PlayingAnimation::from_signal(ANIM_STAND, 1, Instant::now(), None)],
             offset: None,
@@ -311,14 +393,12 @@ impl World {
     }
 
     pub fn adopt_standin(&mut self, number: u32) -> Result<(), Refusal> {
+        self.can_adopt(number)?;
         let index = self.standins.position_of(number).ok_or(Refusal::NoSuchStandIn)?;
         if self.standins.adopted == Some(number) {
             return Ok(());
         }
-        if self.standins.list[index].hidden {
-            return Err(Refusal::Hidden);
-        }
-        if !self.standins.list[index].drawn {
+        if !self.standins.list[index].drawn && !self.draw_standin(index) {
             return Err(Refusal::NotHere);
         }
         self.release_standin();
@@ -339,6 +419,9 @@ impl World {
                 self.standins.list[index].agent = driven;
                 self.set_standin_animation(index, ANIM_STAND);
                 self.place_standin(index);
+                if self.standins.list[index].hidden {
+                    self.undraw_standin(index);
+                }
             }
         }
         Some(number)
@@ -480,7 +563,8 @@ impl World {
                     s.region = region;
                 }
             }
-            if self.standins.list[index].hidden {
+            let s = &self.standins.list[index];
+            if s.hidden && self.standins.adopted != Some(s.number) {
                 continue;
             }
             if self.standins.list[index].drawn {
@@ -491,7 +575,11 @@ impl World {
         }
         if arrived
             && let Some(number) = self.standins.resume
-            && self.standins.list.iter().any(|s| s.number == number && s.drawn)
+            && self
+                .standins
+                .list
+                .iter()
+                .any(|s| s.number == number && (s.drawn || (s.hidden && Some(s.region) == main)))
         {
             self.standins.resume = None;
             return Some(Change::Resume(number));
@@ -718,9 +806,48 @@ mod tests {
         assert!(w.standin_tags().is_empty());
         w.update_standins(0.02);
         assert!(!w.standin_list()[0].3, "stays undrawn");
-        assert_eq!(w.adopt_standin(n), Err(Refusal::Hidden));
+        w.adopt_standin(n).expect("a hidden one can be adopted");
+        w.update_standins(0.02);
+        assert!(w.standin_list()[0].3, "shown while adopted");
+        assert!(w.standin_hidden(n), "and still marked hidden");
+        w.release_standin();
+        assert!(!w.standin_list()[0].3, "gone again once left");
         w.set_standin_hidden(n, false).expect("revealed");
         assert!(at(&w, n).distance(place) < 0.01);
+    }
+
+    #[test]
+    fn a_hidden_follower_that_was_adopted_is_adopted_again_on_arrival() {
+        let mut w = world();
+        let n = w.new_standin(true).expect("made");
+        w.set_standin_hidden(n, true).expect("hidden");
+        w.adopt_standin(n).expect("adopted");
+        w.teleporting = true;
+        assert_eq!(w.update_standins(0.02), Some(Change::Released(n)));
+        w.update_standins(0.02);
+        let home = w.main_region.expect("region");
+        w.main_region = Some(home + 1);
+        w.teleporting = false;
+        assert_eq!(w.update_standins(0.02), Some(Change::Resume(n)));
+        w.adopt_standin(n).expect("adopted again");
+        assert_eq!(
+            w.standin_state(n),
+            Some((false, Some(w.agent.position.distance(w.own_agent().position))))
+        );
+    }
+
+    #[test]
+    fn a_duplicate_stands_beside_its_source_with_a_name_of_its_own() {
+        let mut w = world();
+        let a = w.new_standin(true).expect("made");
+        w.rename_standin(a, "Rose").expect("named");
+        let b = w.duplicate_standin(a).expect("copied");
+        let c = w.duplicate_standin(a).expect("copied again");
+        assert_eq!(w.standin_name(b).as_deref(), Some("Rose-2"));
+        assert_eq!(w.standin_name(c).as_deref(), Some("Rose-3"));
+        assert!(w.standin_follows(b));
+        assert!((at(&w, b).distance(at(&w, a)) - 1.0).abs() < 0.01);
+        assert_eq!(w.duplicate_standin(99), Err(Refusal::NoSuchStandIn));
     }
 
     #[test]

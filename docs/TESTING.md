@@ -4543,7 +4543,8 @@ That ignored test creates and removes its own isolated profile.
   first, walks it for 120 frames, checks that our avatar did not move, that
   no movement key is sent and that an action is refused, then releases it.
   It then checks standing on the floor, renaming, the turn option, hide,
-  reveal, delete and that the camera view is found again, and flies it seen
+  reveal, delete, the right click menu and its duplicate, and that the camera
+  view is found again, and flies it seen
   from the side.
   `stress` makes eight, adopts and releases them in turn for 1200 frames and
   removes them all. The log ends with `demo standins: PASS` or `FAIL`; a

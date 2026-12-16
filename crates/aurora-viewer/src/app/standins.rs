@@ -3,10 +3,13 @@
 //! scenario `AURORA_DEMO_STANDINS`. Aurora's own.
 
 use glam::Vec3;
+use uuid::Uuid;
 
 use super::App;
 use crate::agent::MoveInput;
 use crate::cmdline::StandInCommand;
+use crate::theme::Palette;
+use crate::ui::{menu, widgets};
 use crate::world::standins::{Change, Refusal, STAND};
 
 /// Dropped by the hold without a word: the viewer sends these by itself.
@@ -29,8 +32,29 @@ const QUIET: &[&str] = &[
 /// Stand-ins of the `stress` scenario; the capacity is `MAX_STANDINS`.
 const DEMO_STRESS: usize = 8;
 
+/// What a row of a stand-in's right click menu does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MenuAction {
+    Adopt,
+    Rename,
+    Duplicate,
+    Release,
+    Hide(bool),
+    Follow(bool),
+    Delete,
+}
+
 #[derive(Default)]
 pub(super) struct StandInSession {
+    /// A right click the scenario asks for (pixels).
+    click: Option<(f32, f32)>,
+    /// The right click menu: whose, and where the click was (pixels).
+    menu: Option<(u32, (f32, f32))>,
+    /// The name being typed for one, and whether the field was given the
+    /// keyboard.
+    rename: Option<(u32, String, bool)>,
+    /// Where each drawn stand-in was on screen (pixels), for the scenario.
+    screen: Vec<(Uuid, (f32, f32))>,
     /// The camera as it was before adopting.
     pub home: Option<crate::camera::Camera>,
     /// The stand-in the camera is on.
@@ -59,7 +83,6 @@ fn refusal(r: Refusal) -> &'static str {
         Refusal::Full => aurora_i18n::tr!("standin-full"),
         Refusal::NoSuchStandIn => aurora_i18n::tr!("standin-unknown"),
         Refusal::NotHere => aurora_i18n::tr!("standin-not-here"),
-        Refusal::Hidden => aurora_i18n::tr!("standin-hidden-refusal"),
         Refusal::BadName => aurora_i18n::tr!("standin-bad-name"),
         Refusal::NameTaken => aurora_i18n::tr!("standin-name-taken"),
     }
@@ -117,19 +140,7 @@ impl App {
                     self.standin_say(aurora_i18n::tr!("standin-none"));
                 }
                 for (number, follows, adopted, drawn) in list {
-                    let hidden = self.world.standin_hidden(number);
-                    let mut line = format!("{number}: {}", self.world.standin_name(number).unwrap_or_default());
-                    for (on, word) in [
-                        (adopted, aurora_i18n::tr!("standin-is-adopted")),
-                        (follows, aurora_i18n::tr!("standin-follows")),
-                        (hidden, aurora_i18n::tr!("standin-is-hidden")),
-                        (!drawn && !hidden, aurora_i18n::tr!("standin-elsewhere")),
-                    ] {
-                        if on {
-                            line.push_str(" · ");
-                            line.push_str(word);
-                        }
-                    }
+                    let line = self.standin_line(number, follows, adopted, drawn);
                     self.standin_say(line);
                 }
                 Ok(())
@@ -142,6 +153,41 @@ impl App {
         if let Err(r) = result {
             self.standin_say(refusal(r));
         }
+    }
+
+    /// One line of `/standin list`: number, name, then every status.
+    fn standin_line(&self, number: u32, follows: bool, adopted: bool, drawn: bool) -> String {
+        let hidden = self.world.standin_hidden(number);
+        let name = self.world.standin_name(number).unwrap_or_default();
+        let (flying, away) = self.world.standin_state(number).unwrap_or_default();
+        let mut words = vec![if hidden {
+            aurora_i18n::tr!("standin-is-hidden").to_string()
+        } else {
+            aurora_i18n::tr!("standin-is-shown").to_string()
+        }];
+        if adopted {
+            words.push(aurora_i18n::tr!("standin-is-adopted").to_string());
+        }
+        words.push(if follows {
+            aurora_i18n::tr!("standin-follows").to_string()
+        } else {
+            aurora_i18n::tr!("standin-stays").to_string()
+        });
+        if flying {
+            words.push(aurora_i18n::tr!("standin-is-flying").to_string());
+        }
+        match away {
+            Some(metres) => {
+                let metres = format!("{metres:.0}");
+                words.push(aurora_i18n::tr!("standin-away", metres = metres.as_str()).to_string());
+            }
+            None => words.push(aurora_i18n::tr!("standin-elsewhere").to_string()),
+        }
+        // (not drawn here though it should be: still arriving)
+        if !drawn && !hidden && away.is_some() {
+            words.push(aurora_i18n::tr!("standin-not-drawn").to_string());
+        }
+        format!("#{number} {name} · {}", words.join(" · "))
     }
 
     fn standin_named(&self, who: &str) -> Result<u32, Refusal> {
@@ -182,7 +228,7 @@ impl App {
     }
 
     /// A name over each drawn stand-in (not under Hide Name Tags).
-    pub(super) fn standin_tags(&self, ctx: &egui::Context, projector: &crate::ui::hud::Projector) {
+    pub(super) fn standin_tags(&mut self, ctx: &egui::Context, projector: &crate::ui::hud::Projector) {
         let now = std::time::Instant::now();
         let tags: Vec<(Vec3, String)> = self
             .world
@@ -197,12 +243,170 @@ impl App {
             })
             .collect();
         crate::ui::hud::standin_tags(ctx, projector, &tags);
+        let ppp = ctx.pixels_per_point();
+        self.standins.screen = self
+            .world
+            .standin_tags()
+            .into_iter()
+            .filter_map(|(_, id, _)| {
+                let index = self.world.objects.index_of_uuid(&id)?;
+                let position = crate::scene::Scene::object_transform(&self.world, index, now, 0)?.0;
+                let (point, _) = projector.project(position)?;
+                Some((id, (point.x * ppp, point.y * ppp)))
+            })
+            .collect();
+    }
+
+    pub(super) fn standin_demo_click(&mut self) {
+        if let Some(at) = self.standins.click.take() {
+            self.cursor_pos = at;
+            self.open_context_menu();
+        }
+    }
+
+    /// A right click on `id` (or on what it wears): the stand-in's menu.
+    pub(super) fn standin_right_click(&mut self, id: Option<Uuid>) -> bool {
+        self.standins.menu = None;
+        let Some(number) = id.and_then(|id| self.world.standin_number(&id)) else {
+            return false;
+        };
+        self.context_menu = None;
+        self.standins.menu = Some((number, self.cursor_pos));
+        true
+    }
+
+    fn standin_menu_do(&mut self, number: u32, action: MenuAction) {
+        let result = match action {
+            MenuAction::Adopt => self.adopt_standin(number),
+            MenuAction::Rename => {
+                let name = self.world.standin_name(number).unwrap_or_default();
+                // (the default "Stand-in 3" has a space: not a name to edit)
+                let text = if name.contains(' ') { String::new() } else { name };
+                self.standins.rename = Some((number, text, false));
+                Ok(())
+            }
+            MenuAction::Duplicate => self.world.duplicate_standin(number).map(|new| {
+                let name = self.world.standin_name(new).unwrap_or_default();
+                self.standin_say(aurora_i18n::tr!("standin-duplicated", name = name.as_str()));
+            }),
+            MenuAction::Release => {
+                self.release_standin();
+                Ok(())
+            }
+            MenuAction::Hide(hidden) => self.hide_standin(number, hidden),
+            MenuAction::Follow(follow) => self.world.set_standin_follow(number, follow),
+            MenuAction::Delete => self.delete_standin(number),
+        };
+        if let Err(r) = result {
+            self.standin_say(refusal(r));
+        }
+    }
+
+    fn standin_rename(&mut self, number: u32, name: &str) -> bool {
+        match self.world.rename_standin(number, name) {
+            Ok(()) => {
+                self.standin_say(aurora_i18n::tr!("standin-named", number = number, name = name));
+                true
+            }
+            Err(r) => {
+                self.standin_say(refusal(r));
+                false
+            }
+        }
+    }
+
+    /// The right click menu and the card of its Rename.
+    pub(super) fn standin_windows(&mut self, ctx: &egui::Context, p: &Palette) {
+        self.standin_menu_window(ctx, p);
+        self.standin_rename_window(ctx, p);
+    }
+
+    fn standin_menu_window(&mut self, ctx: &egui::Context, p: &Palette) {
+        let Some((number, at)) = self.standins.menu else {
+            return;
+        };
+        let Some(name) = self.world.standin_name(number) else {
+            self.standins.menu = None;
+            return;
+        };
+        let adopted = self.world.adopted_standin() == Some(number);
+        let adoptable = !adopted && self.world.can_adopt(number).is_ok();
+        let hidden = self.world.standin_hidden(number);
+        let follows = self.world.standin_follows(number);
+        let pos = egui::pos2(at.0, at.1) / ctx.pixels_per_point();
+        let mut open = true;
+        let mut chosen = None;
+        menu::popup_at(ctx, egui::Id::unique("standin_menu"), pos, &mut open, p, |ui| {
+            menu::item_if(ui, p, "user-filled", &name, false);
+            menu::separator(ui, p);
+            if menu::item_if(ui, p, "user-filled", aurora_i18n::tr!("standin-menu-adopt"), adoptable) {
+                chosen = Some(MenuAction::Adopt);
+            }
+            if menu::item(ui, p, "pencil-filled", aurora_i18n::tr!("standin-menu-rename")) {
+                chosen = Some(MenuAction::Rename);
+            }
+            if menu::item(ui, p, "copy-filled", aurora_i18n::tr!("standin-menu-duplicate")) {
+                chosen = Some(MenuAction::Duplicate);
+            }
+            if menu::item_if(ui, p, "logout", aurora_i18n::tr!("standin-menu-release"), adopted) {
+                chosen = Some(MenuAction::Release);
+            }
+            if menu::check(ui, p, "eye-off", aurora_i18n::tr!("standin-menu-hide"), hidden, true) {
+                chosen = Some(MenuAction::Hide(!hidden));
+            }
+            if menu::check(ui, p, "walk", aurora_i18n::tr!("standin-menu-follow"), follows, true) {
+                chosen = Some(MenuAction::Follow(!follows));
+            }
+            if menu::item(ui, p, "trash-filled", aurora_i18n::tr!("standin-menu-delete")) {
+                chosen = Some(MenuAction::Delete);
+            }
+        });
+        if !open || chosen.is_some() {
+            self.standins.menu = None;
+        }
+        if let Some(action) = chosen {
+            self.standin_menu_do(number, action);
+        }
+    }
+
+    fn standin_rename_window(&mut self, ctx: &egui::Context, p: &Palette) {
+        let Some((number, mut text, focused)) = self.standins.rename.take() else {
+            return;
+        };
+        if self.world.standin_name(number).is_none() {
+            return;
+        }
+        let (mut save, mut cancel) = (false, ctx.input(|i| i.key_pressed(egui::Key::Escape)));
+        egui::Area::new(egui::Id::unique("standin_rename"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                widgets::overlay(ui, p, egui::Margin::same(14), |ui| {
+                    ui.set_width(260.0);
+                    ui.label(aurora_i18n::tr!("standin-menu-rename"));
+                    let field = widgets::text_field(ui, true, &mut text, |b, _| {
+                        egui::TextEdit::singleline(b).desired_width(f32::INFINITY).char_limit(32)
+                    });
+                    if !focused {
+                        field.request_focus();
+                    }
+                    save = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    ui.horizontal(|ui| {
+                        save |= widgets::flat_button(ui, p, aurora_i18n::tr!("common-save")).clicked();
+                        cancel |= widgets::flat_button(ui, p, aurora_i18n::tr!("common-cancel")).clicked();
+                    });
+                });
+            });
+        // a refused name stays in the field, to be corrected
+        if !cancel && !(save && self.standin_rename(number, text.trim())) {
+            self.standins.rename = Some((number, text, !save));
+        }
     }
 
     /// Keep the camera of the stand-in we are leaving.
     fn standin_keep_view(&mut self) {
         if let Some(number) = self.standins.viewing.take()
-            && let Some(position) = self.standin_position(number)
+            && let Some(position) = self.world.standin_place(number)
         {
             self.standins.views.insert(number, (self.camera.clone(), position));
         }
@@ -211,7 +415,7 @@ impl App {
     /// The camera of the stand-in as last left; behind it when it is new, or
     /// when a view fixed on a point was left and it has moved since.
     fn standin_take_view(&mut self, number: u32) {
-        let position = self.standin_position(number).unwrap_or_default();
+        let position = self.world.standin_place(number).unwrap_or_default();
         match self.standins.views.get(&number) {
             Some((view, at)) if view.focus_on_avatar() || at.distance(position) < 2.0 => {
                 self.camera = view.clone();
@@ -227,15 +431,7 @@ impl App {
             return Ok(());
         }
         // checked first: a refusal must leave the hold and the camera alone
-        let drawn = self.world.standin_list().into_iter().find(|s| s.0 == number);
-        if self.world.standin_hidden(number) {
-            return Err(Refusal::Hidden);
-        }
-        match drawn {
-            None => return Err(Refusal::NoSuchStandIn),
-            Some((_, _, _, false)) => return Err(Refusal::NotHere),
-            Some(_) => {}
-        }
+        self.world.can_adopt(number)?;
         // the network first: nothing of the switch reaches the region
         self.net.hold();
         if self.standins.home.is_none() {
@@ -447,12 +643,51 @@ impl App {
                 self.release_standin();
                 let hidden = self.hide_standin(3, true).is_ok() && self.standin_position(3).is_none();
                 self.demo_check(hidden, "hidden");
+                let shown = self.adopt_standin(3).is_ok() && self.standin_position(3).is_some();
+                self.demo_check(shown, "a hidden one adopted and shown");
+                self.release_standin();
+                self.demo_check(self.standin_position(3).is_none(), "hidden again once left");
                 let revealed = self.hide_standin(3, false).is_ok() && self.standin_position(3).is_some();
                 self.demo_check(revealed, "revealed");
                 let deleted = self.delete_standin(4).is_ok() && self.world.find_standin("4").is_none();
                 self.demo_check(deleted, "deleted");
+                let _ = self.hide_standin(5, true);
+                self.standin_command(StandInCommand::List);
+            }
+            285 => {
+                let at = self
+                    .world
+                    .standin_id(2)
+                    .and_then(|id| self.standins.screen.iter().find(|s| s.0 == id))
+                    .map(|s| s.1);
+                self.demo_check(at.is_some(), "Rose is on screen");
+                // made once the frame is done: a click needs the graphics,
+                // which the frame holds here
+                self.standins.click = at;
+            }
+            295 => {
+                let menu = self.standins.menu.map(|m| m.0);
+                self.demo_check(menu == Some(2), &format!("a right click opens its menu ({menu:?})"));
+            }
+            297 => {
+                self.standins.menu = None;
+                self.standin_menu_do(2, MenuAction::Duplicate);
+                let copy = self.world.find_standin("Rose-2");
+                self.demo_check(copy.is_some(), "duplicated");
+                if let Some(copy) = copy {
+                    let named = self.standin_rename(copy, "Lily") && self.world.find_standin("lily") == Some(copy);
+                    self.demo_check(named, "renamed");
+                    self.standin_menu_do(copy, MenuAction::Follow(true));
+                    self.demo_check(self.world.standin_follows(copy), "follows");
+                    self.standin_menu_do(copy, MenuAction::Delete);
+                    self.demo_check(self.world.find_standin("Lily").is_none(), "deleted from the menu");
+                }
+                // left open for a screenshot
+                self.standin_menu_do(2, MenuAction::Rename);
             }
             300 => {
+                let asked = self.standins.rename.take().is_some_and(|r| r.0 == 2 && r.1 == "Rose");
+                self.demo_check(asked, "Rename asks for the name");
                 let turn = std::mem::replace(&mut self.settings.turn_to_selected, false);
                 let ok = self.adopt_standin(1).is_ok();
                 self.settings.turn_to_selected = turn;
