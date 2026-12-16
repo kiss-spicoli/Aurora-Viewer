@@ -493,6 +493,7 @@ the background still applies outside screenshots.
 | `AURORA_DEMO_XR_WORLD=1` | Sends the native demo world to OpenXR for a short stereo test |
 | `AURORA_DEMO_VR_CLOSED=<frame>` | As if the VR software (SteamVR) closed at that frame: the renderer is made again without it |
 | `AURORA_CAPTURE_LAYOUT=1` | The screenshot reloads the saved layout (`ui_layout.ron`) |
+| `AURORA_DEMO_CONTROL=<file>` | Commands appended to the file change settings and take captures while the demo viewer runs (see Details) |
 | `AURORA_DEMO_SNAPSHOT=<scenario>` | Photo viewfinder, photo window, full-frame view, a photo saved at its size, sent to the inventory, posted to the profile or sent by e-mail, the photo quality on a card short of video memory |
 | `AURORA_DEMO_SNAPSHOT_FRAME=<n>` | Frame the scenario's photo is taken (700 by default) |
 | `AURORA_DEMO_SNAPSHOT_TILE=<px>` | Largest side drawn in one pass: forces the tiles |
@@ -5903,6 +5904,13 @@ both open states and the selection count. Capture at frame 620.
   at 0.02 on the other, without adding up. `shell`: the layer also shows its
   other faces; the back one, seen from behind, must add nothing (same values
   as with `1`).
+- **`AURORA_DEMO_CONTROL=<file>`** (with `AURORA_DEMO=1`): append one command
+  per line, ended by a newline; answers go to `<file>.out`.
+  `set <dotted.path> <json>` changes a setting by its `settings.json` path
+  (`set draw_distance 96`), cleaned as a loaded file is; `capture <file.png>`
+  takes a picture 30 frames later; `quit` closes the viewer. Nothing is
+  written to `settings.json` while it is on. Only settings: the sky and water
+  still come from `AURORA_DEMO_SKY` and `AURORA_DEMO_WATER_EEP`.
 - **`AURORA_DEMO_SKY_FLAGS=<flags>|none`**: the settings flags of the EEP
   day `AURORA_DEMO_SKY` gives the region (0 by default): 1 no copy, 2 no
   modify, 4 no transfer, 8 no save, added up; `none` leaves the `flags` key
