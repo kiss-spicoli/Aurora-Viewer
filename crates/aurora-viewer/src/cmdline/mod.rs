@@ -567,6 +567,26 @@ mod tests {
     }
 
     #[test]
+    fn stand_ins() {
+        use StandInCommand as S;
+        for (text, want) in [
+            ("/standin new", S::New { follow: false }),
+            ("/standin new follow", S::New { follow: true }),
+            ("/standin adopt 3", S::Adopt(3)),
+            ("/standin release", S::Release),
+            ("/standin remove 2", S::Remove(2)),
+            ("/standin follow 2 on", S::Follow(2, true)),
+            ("/standin follow 2 off", S::Follow(2, false)),
+            ("/standin list", S::List),
+            ("/standin", S::Usage),
+            ("/standin adopt me", S::Usage),
+            ("/standin new later", S::Usage),
+        ] {
+            assert_eq!(cmd(text), Some(Command::StandIn(want)), "{text}");
+        }
+    }
+
+    #[test]
     fn teleports() {
         assert_eq!(
             cmd("gtp 128 64 30"),
