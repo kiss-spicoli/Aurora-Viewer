@@ -116,8 +116,10 @@ mod tests {
 
     #[test]
     fn a_setting_is_changed_by_its_path() {
-        let mut old = Settings::default();
-        old.save_blocked = true;
+        let old = Settings {
+            save_blocked: true,
+            ..Settings::default()
+        };
         let new = set(&old, "draw_distance", 96.0.into()).expect("known path");
         assert_eq!(new.draw_distance, 96.0);
         assert!(new.save_blocked, "still never written");
