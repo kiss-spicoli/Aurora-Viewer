@@ -237,6 +237,7 @@ pub mod social;
 pub mod social_history;
 pub mod sound_parcels;
 pub mod staff;
+pub mod standins;
 pub mod status;
 pub mod suitcase;
 pub mod system_messages;
@@ -918,6 +919,8 @@ pub struct World {
     ao_preview: Option<ao_preview::AoPreview>,
     /// LiveMesh's Fit lab: mannequins dressed as our avatar (mannequins.rs).
     fit_lab: mannequins::FitLab,
+    /// The local stand-ins that can be adopted (standins.rs).
+    standins: standins::StandIns,
     /// Interface sounds to play (drained by the app).
     pub ui_sounds: Vec<UiSound>,
     /// Conversation messages received (their sound depends on the IM modes).
@@ -1439,6 +1442,7 @@ impl World {
             mirror: None,
             ao_preview: None,
             fit_lab: Default::default(),
+            standins: Default::default(),
             social: social::Social::default(),
             contact_sets: Default::default(),
             avatar_marks: Default::default(),
@@ -2679,6 +2683,10 @@ impl World {
     /// constraints. The default Firestorm crossing fix is disabled, so known
     /// neighboring regions do not impose a separate prediction time limit.
     pub fn predict_agent(&mut self, time_dilation: f32, packet_age: f32) {
+        // (a driven stand-in has no simulator, and ours is told to stand)
+        if self.adopted_standin().is_some() {
+            return;
+        }
         // (a border crossing does not stop the agent while the new region
         // completes the move)
         if !self.agent.has_local_control() || !(self.movement_complete || self.crossing) {
@@ -3705,7 +3713,7 @@ impl World {
     /// Apply one network event. Returns events the app layer must handle.
     pub fn apply(&mut self, ev: NetEvent) -> Option<NetEvent> {
         self.received = None;
-        self.apply_event(ev)
+        self.with_real_agent(|w| w.apply_event(ev))
     }
 
     /// `apply` of an event the network read at `received`: the motion of
@@ -3714,7 +3722,7 @@ impl World {
     /// Firestorm takes the frame time, `mLastInterpUpdateSecs`).
     pub fn apply_received(&mut self, ev: NetEvent, received: Instant) -> Option<NetEvent> {
         self.received = Some(received);
-        let out = self.apply_event(ev);
+        let out = self.with_real_agent(|w| w.apply_event(ev));
         self.received = None;
         out
     }
@@ -7415,7 +7423,7 @@ impl World {
                 continue;
             }
             let id = o.full_id;
-            let is_self = id == self.agent_id && self.agent.has_local_control();
+            let is_self = id == self.agent_id && self.own_agent().has_local_control();
             // the walk the simulator signals (mSignaledAnimations), ours
             // with Aurora's movement
             let walking = step_back && {
@@ -7427,7 +7435,7 @@ impl World {
                 signals.iter().any(|a| a.id == crate::own_motion::ANIM_WALK)
             };
             let input = if is_self {
-                let a = &self.agent;
+                let a = self.own_agent();
                 // (with Aurora's movement, the velocity it is drawn at)
                 let velocity = a.drawn_velocity();
                 body::Input {
@@ -7500,6 +7508,9 @@ impl World {
     }
 
     pub fn animations_of(&self, owner: &Uuid) -> &[PlayingAnimation] {
+        if let Some(playing) = self.standin_animations(owner) {
+            return playing;
+        }
         if let Some(playing) = self.mannequin_animations(owner) {
             return playing;
         }

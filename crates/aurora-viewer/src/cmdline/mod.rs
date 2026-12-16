@@ -203,6 +203,42 @@ impl FrameLimit {
     }
 }
 
+/// What `/standin` asks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StandInCommand {
+    New { follow: bool },
+    Adopt(u32),
+    Release,
+    Remove(u32),
+    Follow(u32, bool),
+    List,
+    Usage,
+}
+
+impl StandInCommand {
+    fn parse(i: &mut Scanner<'_>) -> Self {
+        let number = |i: &mut Scanner<'_>| i.word().and_then(|w| w.parse::<u32>().ok());
+        let command = match i.word() {
+            Some("new") => match i.word() {
+                None => Some(Self::New { follow: false }),
+                Some("follow") => Some(Self::New { follow: true }),
+                _ => None,
+            },
+            Some("adopt") => number(i).map(Self::Adopt),
+            Some("release") => Some(Self::Release),
+            Some("remove") => number(i).map(Self::Remove),
+            Some("follow") => number(i).and_then(|n| match i.word() {
+                Some("on") => Some(Self::Follow(n, true)),
+                Some("off") => Some(Self::Follow(n, false)),
+                _ => None,
+            }),
+            Some("list") => Some(Self::List),
+            _ => None,
+        };
+        command.unwrap_or(Self::Usage)
+    }
+}
+
 /// `sscanf("%f")`: the float at the start of `s`, ignoring what follows.
 fn leading_f32(s: &str) -> Option<f32> {
     Scanner::new(s).float()
@@ -265,6 +301,8 @@ pub fn partial_name_match<'a>(partial: &str, candidates: impl IntoIterator<Item 
 /// A recognised command, to be run by the app.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
+    /// `/standin …`: local stand-ins (Aurora's own, app/standins.rs).
+    StandIn(StandInCommand),
     /// Lines to report in the local chat (calc, rolld, usage texts…).
     Report(Vec<String>),
     /// `gtp x y [z]`: teleport within the region (z = current height).
@@ -401,6 +439,7 @@ pub fn parse(text: &str, s: &ChatCommandSettings, mut roll: impl FnMut(u32) -> u
         "/touch" => return Some(i.uuid().map_or(Command::Report(Vec::new()), Command::Touch)),
         "/siton" => return Some(i.uuid().map_or(Command::Report(Vec::new()), Command::SitOn)),
         "/standup" => return Some(Command::StandUp),
+        "/standin" => return Some(Command::StandIn(StandInCommand::parse(&mut i))),
         // AvatarHoverOffsetStepSize up or down, 0, or a value or +delta;
         // a value that is not a number does nothing, like the Legacy Viewer.
         "/zoffset_up" => return Some(Command::HoverHeight(Amount::step(HOVER_STEP))),

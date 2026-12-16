@@ -17530,3 +17530,18 @@ world-ban-wall-banned = 立入禁止
 world-ban-wall-group = グループのメンバーのみ
 world-ban-wall-list = アクセスリストのみ
 world-ban-wall-pass = 入場許可を販売中
+
+## Local stand-ins (app/standins.rs)
+standin-made = 代役 { $number }
+standin-adopted = 代役 { $number } を操作しています。見えるのはあなただけです。
+standin-released = 代役 { $number } の操作を終了しました。
+standin-none = 代役はありません。
+standin-is-adopted = 操作中
+standin-follows = テレポートに追従
+standin-elsewhere = 別の場所で待機中
+standin-not-ready = 準備ができていません。アバターの到着をお待ちください。
+standin-full = これ以上代役を作れません。
+standin-unknown = その番号の代役はありません。
+standin-not-here = その代役は別の場所にいます。
+standin-not-sent = 代役の操作中は実行されません: { $action }。
+standin-usage = 使い方: /standin new [follow], adopt N, release, remove N, follow N on|off, list

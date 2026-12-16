@@ -2627,7 +2627,7 @@ impl Camera {
         self.draw_distance = f.draw_distance;
         self.region_width = f.region_width;
         self.unconstrained = s.disable_constraints;
-        self.own = world.agent_id;
+        self.own = world.driven_id();
         self.avatar = avatar_frame(world, s, f.now);
         self.sync_seat(&mut world.agent, s);
         if let Some((pose, _)) = self.track {
@@ -3707,7 +3707,7 @@ fn avatar_frame(world: &World, s: &CameraSettings, now: Instant) -> AvatarFrame 
         seat_id: None,
         camera_decoupled: false,
     };
-    let id = world.agent_id;
+    let id = world.driven_id();
     let Some(idx) = world.objects.index_of_uuid(&id) else {
         return fallback;
     };

@@ -17753,3 +17753,18 @@ world-ban-wall-banned = Accès interdit
 world-ban-wall-group = Réservé au groupe
 world-ban-wall-list = Accès sur liste
 world-ban-wall-pass = Pass disponible
+
+## Local stand-ins (app/standins.rs)
+standin-made = Doublure { $number }
+standin-adopted = Vous pilotez maintenant la doublure { $number }. Vous seul la voyez.
+standin-released = Vous avez quitté la doublure { $number }.
+standin-none = Il n’y a aucune doublure.
+standin-is-adopted = pilotée
+standin-follows = suit les téléportations
+standin-elsewhere = en attente ailleurs
+standin-not-ready = Pas encore prêt : attendez que votre avatar soit arrivé.
+standin-full = Plus de place pour une autre doublure.
+standin-unknown = Aucune doublure ne porte ce numéro.
+standin-not-here = Cette doublure se trouve ailleurs.
+standin-not-sent = Non fait pendant le pilotage d’une doublure : { $action }.
+standin-usage = Utilisation : /standin new [follow], adopt N, release, remove N, follow N on|off, list

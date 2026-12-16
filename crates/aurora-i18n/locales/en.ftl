@@ -17747,3 +17747,18 @@ world-ban-wall-banned = Access denied
 world-ban-wall-group = Group members only
 world-ban-wall-list = Access list only
 world-ban-wall-pass = Pass available
+
+## Local stand-ins (app/standins.rs)
+standin-made = Stand-in { $number }
+standin-adopted = You are now driving stand-in { $number }. Only you see it.
+standin-released = You left stand-in { $number }.
+standin-none = There is no stand-in.
+standin-is-adopted = adopted
+standin-follows = follows teleports
+standin-elsewhere = waiting elsewhere
+standin-not-ready = Not ready: wait until your avatar has arrived.
+standin-full = No room for another stand-in.
+standin-unknown = No stand-in has that number.
+standin-not-here = That stand-in is in another place.
+standin-not-sent = Not done while driving a stand-in: { $action }.
+standin-usage = Usage: /standin new [follow], adopt N, release, remove N, follow N on|off, list

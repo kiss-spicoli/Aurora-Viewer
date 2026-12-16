@@ -38,6 +38,7 @@ pub mod freeze;
 pub mod god;
 pub mod group_money;
 pub mod groups;
+pub mod hold;
 pub mod home;
 pub mod http_body;
 mod im_reply;
@@ -121,6 +122,8 @@ impl EventSender {
 pub struct NetClient {
     rt: tokio::runtime::Runtime,
     cmd_tx: mpsc::UnboundedSender<NetCommand>,
+    /// What may leave while a local stand-in is driven (hold.rs).
+    gate: hold::Gate,
     /// Events of the session, each with the time the network side sent it.
     pub events: crossbeam_channel::Receiver<(std::time::Instant, NetEvent)>,
     pub controls: Arc<Mutex<AgentControls>>,
@@ -383,6 +386,7 @@ impl NetClient {
         Ok(NetClient {
             rt,
             cmd_tx,
+            gate: hold::Gate::default(),
             events: ev_rx,
             controls,
             pushed_controls: Mutex::new(AgentControls::default()),
@@ -455,6 +459,39 @@ impl NetClient {
     /// of `send_agent_update` since the last hand-over (the session then
     /// applies its limit of 125 updates a second).
     pub fn set_controls(&self, c: AgentControls) {
+        if !self.gate.held() {
+            self.write_controls(c);
+        }
+    }
+
+    /// Freeze the avatar where it is, with no movement key, and let only
+    /// reads and upkeep leave (hold.rs) until [`Self::release_hold`].
+    pub fn hold(&self) {
+        if self.gate.hold() {
+            let still = hold::idle(*self.controls.lock());
+            self.write_controls(still);
+        }
+    }
+
+    pub fn release_hold(&self) {
+        self.gate.release();
+    }
+
+    pub fn held(&self) -> bool {
+        self.gate.held()
+    }
+
+    /// The kinds of command the hold dropped, each once per hold.
+    pub fn take_dropped(&self) -> Vec<String> {
+        self.gate.take_dropped()
+    }
+
+    /// The controls the session reads now.
+    pub fn current_controls(&self) -> AgentControls {
+        *self.controls.lock()
+    }
+
+    fn write_controls(&self, c: AgentControls) {
         let flags_changed = {
             let mut controls = self.controls.lock();
             let changed = c.control_flags != controls.control_flags;
@@ -465,12 +502,15 @@ impl NetClient {
         let mut pushed = self.pushed_controls.lock();
         if flags_changed || c.update_worthy(&pushed) {
             *pushed = c;
-            self.send(NetCommand::AgentControls(c));
+            // past the gate: the frozen controls of a hold go through here
+            let _ = self.cmd_tx.send(NetCommand::AgentControls(c));
         }
     }
 
     pub fn send(&self, cmd: NetCommand) {
-        let _ = self.cmd_tx.send(cmd);
+        if self.gate.pass(&cmd) {
+            let _ = self.cmd_tx.send(cmd);
+        }
     }
 
     pub fn runtime(&self) -> &tokio::runtime::Handle {

@@ -257,6 +257,7 @@ mod dev_toolbox;
 mod folders;
 mod hover_pick;
 mod legacy_lists;
+mod standins;
 mod texture_picker;
 mod typing_pointer;
 mod window_drag_cursor;
@@ -602,6 +603,8 @@ pub struct App {
     skin: Skin,
     palette: Palette,
     net: NetClient,
+    /// What goes with an adopted local stand-in (app/standins.rs).
+    standins: standins::StandInSession,
     gfx: Option<Gfx>,
     /// The restored size, position and maximize state before fullscreen.
     fullscreen_restore: Option<WindowedGeometry>,
@@ -2346,6 +2349,7 @@ impl App {
             skin,
             palette,
             net,
+            standins: Default::default(),
             gfx: None,
             fullscreen_restore: None,
             fullscreen_applied: false,
@@ -9129,12 +9133,15 @@ impl App {
             .map(|h| glam::DVec3::new((h >> 32) as f64, (h & 0xffff_ffff) as f64, 0.0))
             .unwrap_or_default();
         let global = |p: Vec3| origin + p.as_dvec3();
-        let cam_rot = crate::voice::listener_rotation(self.camera.view());
+        // the voice server hears us where our avatar and its camera are,
+        // whoever is driven
+        let ears = self.standins.home.as_ref().unwrap_or(&self.camera);
+        let (ears_at, cam_rot) = (ears.position, crate::voice::listener_rotation(ears.view()));
         let grid = match self.settings.grid {
             crate::settings::GridChoice::SecondLifeBeta => "aditi",
             _ => "agni",
         };
-        let transmit = self.talking();
+        let transmit = self.talking() && self.world.adopted_standin().is_none();
         let regions: Vec<_> = self
             .world
             .regions
@@ -9166,8 +9173,8 @@ impl App {
             ear: self.settings.audio.voice_ear,
             transmit,
             stop_mic_when_muted: self.settings.audio.stop_mic_when_muted,
-            avatar: (global(self.world.agent.position), self.world.agent.body_rotation()),
-            listener: (global(self.camera.position), cam_rot),
+            avatar: (global(self.world.own_agent().position), self.world.own_agent().body_rotation()),
+            listener: (global(ears_at), cam_rot),
             placed: self.world.agent_placed(),
             call: self.world.calls.active.as_ref().and_then(|c| c.channel.as_ref()),
             regions: &regions,
@@ -12863,6 +12870,7 @@ impl App {
         {
             self.input = input;
         }
+        self.standin_keys();
         self.update_autopilot(dt);
         self.update_selection_turn(dt);
         self.vr_update_body_follow(typing, dt);
@@ -12910,7 +12918,10 @@ impl App {
                 |key| build.is_selected(key),
                 |idx| scene.drawable_damping_view(idx),
             );
-            if self.demo && self.demo_link_cfg.is_some() {
+            if self.world.adopted_standin().is_some() {
+                // no simulator moves a stand-in
+                self.world.drive_standin(&self.input, ml, dt, self.settings.automatic_land);
+            } else if self.demo && self.demo_link_cfg.is_some() {
                 // offline through a simulated link, as on a grid
                 self.drive_demo_link(ml, dt);
             } else if self.demo {
@@ -12936,7 +12947,9 @@ impl App {
                     self.world.predict_agent(motion.time_dilation, motion.packet_age());
                 }
             }
-            self.update_own_prediction(ml, dt);
+            if self.world.adopted_standin().is_none() {
+                self.update_own_prediction(ml, dt);
+            }
             let camera_distance = self.camera.position.distance(self.world.agent.position);
             let yaw_before_update = self.world.agent.yaw;
             self.world.agent.update(&self.input, ml, dt, camera_distance);
@@ -12952,6 +12965,7 @@ impl App {
             {
                 crate::demo::grounding::update_motion(&mut self.world, &self.scene, self.frame_count, &mode, &self.input);
             }
+            self.standin_frame(dt);
             // seated, the agent's position is the one its seat gives it: the
             // map, the radar, the location bar and the voice read it
             if self.world.agent.seated
@@ -12984,7 +12998,7 @@ impl App {
                 eye_offset: None,
                 eye_midpoint: None,
                 follow_joint_offset: None,
-                head_offset: self.scene.head_offset(&self.world, &self.world.agent_id),
+                head_offset: self.scene.head_offset(&self.world, &self.world.driven_id()),
                 draw_distance: self.settings.draw_distance,
                 region_width: self.world.main().map_or(256.0, |r| r.heightmap.size_x as f32),
             };
