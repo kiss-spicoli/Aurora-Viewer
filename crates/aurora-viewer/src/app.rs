@@ -1631,6 +1631,8 @@ pub struct App {
     /// _NIGHT_SKY) in an automated capture, held until its last frame
     /// (`hold_demo_sky_view`): eye and target.
     demo_sky_view: Option<(Vec3, Vec3)>,
+    /// `AURORA_DEMO_CONTROL` (`demo_control`).
+    demo_control: Option<crate::demo_control::Control>,
 }
 
 /// The bandwidth setting, or AURORA_BANDWIDTH_KBPS for this launch: a value
@@ -2248,6 +2250,12 @@ impl App {
         // the grid's clock, refined from the event queues' replies (#4233)
         aurora_net::caps::on_grid_date(ui::bars::clock::grid_reply_date);
         let mut settings = Settings::load();
+        // a test changes settings while it runs: none of it is written
+        let demo_control = std::env::var("AURORA_DEMO")
+            .is_ok_and(|v| v == "1")
+            .then(crate::demo_control::Control::from_env)
+            .flatten();
+        settings.save_blocked |= demo_control.is_some();
         if std::env::var("AURORA_DEMO").as_deref() == Ok("1")
             && std::env::var("AURORA_DEMO_INVENTORY")
                 .is_ok_and(|mode| matches!(mode.as_str(), "delete-confirm" | "delete-tab") || mode.starts_with("aurora-delete-confirm"))
@@ -2985,15 +2993,50 @@ impl App {
             folders: Default::default(),
             settings_backup: Default::default(),
             stream_list: Default::default(),
-            capture: std::env::var_os("AURORA_CAPTURE").map(|p| {
-                let frames = std::env::var("AURORA_CAPTURE_FRAMES").unwrap_or_default();
-                (
-                    capture_files(std::path::Path::new(&p), &frames),
-                    std::env::var_os("AURORA_CAPTURE_EXIT").is_some(),
-                )
-            }),
+            capture: std::env::var_os("AURORA_CAPTURE")
+                .map(|p| {
+                    let frames = std::env::var("AURORA_CAPTURE_FRAMES").unwrap_or_default();
+                    (
+                        capture_files(std::path::Path::new(&p), &frames),
+                        std::env::var_os("AURORA_CAPTURE_EXIT").is_some(),
+                    )
+                })
+                // (a controlled run is a capture run, with no picture due yet)
+                .or_else(|| demo_control.is_some().then(|| (Vec::new(), false))),
             demo_sky_view: None,
+            demo_control,
         }))
+    }
+
+    /// The commands of `AURORA_DEMO_CONTROL`, if on.
+    fn run_demo_control(&mut self) {
+        use crate::demo_control::{Command, POLL_FRAMES, SETTLE_FRAMES};
+        if !self.demo || !self.frame_count.is_multiple_of(POLL_FRAMES) {
+            return;
+        }
+        let Some(mut control) = self.demo_control.take() else {
+            return;
+        };
+        for command in control.poll() {
+            match command {
+                Command::Set(path, value) => match crate::demo_control::set(&self.settings, &path, value) {
+                    Ok(new) => {
+                        self.settings = new;
+                        self.snapshots.settings_changed = true;
+                        control.answer(&format!("ok set {path}"));
+                    }
+                    Err(e) => control.answer(&format!("error set {path}: {e}")),
+                },
+                Command::Capture(file) => {
+                    if let Some((files, _)) = &mut self.capture {
+                        control.answer(&format!("ok capture {}", file.display()));
+                        files.push((self.frame_count + SETTLE_FRAMES, file));
+                    }
+                }
+                Command::Quit => self.quit_at = Some(Instant::now()),
+            }
+        }
+        self.demo_control = Some(control);
     }
 
     /// What the experience demo's simulator answers or does on its own.
@@ -12929,6 +12972,7 @@ impl App {
         self.update_move_input(typing, dt);
         self.game_control_cursor_visibility();
         self.hold_demo_sky_view();
+        self.run_demo_control();
         if self.vr_camera.is_some() {
             self.vr_locomotion(vr_body_yaw, dt);
         }
