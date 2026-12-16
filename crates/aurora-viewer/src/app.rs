@@ -12920,7 +12920,8 @@ impl App {
             );
             if self.world.adopted_standin().is_some() {
                 // no simulator moves a stand-in
-                self.world.drive_standin(&self.input, ml, dt, self.settings.automatic_land);
+                let floor = self.standin_floor(self.world.agent.position, 0.5);
+                self.world.drive_standin(&self.input, ml, floor, dt, self.settings.automatic_land);
             } else if self.demo && self.demo_link_cfg.is_some() {
                 // offline through a simulated link, as on a grid
                 self.drive_demo_link(ml, dt);
@@ -21067,6 +21068,9 @@ impl App {
                     )
                 };
                 let tg = crate::frame_profile::step("tags_names", tg);
+                if !bare && avatar_tags == ui::hud::AvatarTags::Shown && !self.camera.mouselook() {
+                    self.standin_tags(&ctx, projector);
+                }
                 ui::contact_markers::draw(
                     &ctx,
                     &p,

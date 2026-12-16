@@ -17750,8 +17750,8 @@ world-ban-wall-pass = Pass available
 
 ## Local stand-ins (app/standins.rs)
 standin-made = Stand-in { $number }
-standin-adopted = You are now driving stand-in { $number }. Only you see it.
-standin-released = You left stand-in { $number }.
+standin-adopted = You are now driving { $name }. Only you see it.
+standin-released = You left { $name }.
 standin-none = There is no stand-in.
 standin-is-adopted = adopted
 standin-follows = follows teleports
@@ -17761,4 +17761,12 @@ standin-full = No room for another stand-in.
 standin-unknown = No stand-in has that number.
 standin-not-here = That stand-in is in another place.
 standin-not-sent = Not done while driving a stand-in: { $action }.
-standin-usage = Usage: /standin new [follow], adopt N, release, remove N, follow N on|off, list
+standin-usage = Usage: /standin new [follow], adopt WHO, release, hide WHO, reveal WHO, delete WHO, rename WHO NAME, follow WHO on|off, list (WHO: number or name)
+standin-named = Stand-in { $number } is now { $name }.
+standin-hidden = { $name } is hidden.
+standin-revealed = { $name } is shown again.
+standin-deleted = { $name } is deleted.
+standin-is-hidden = hidden
+standin-hidden-refusal = That stand-in is hidden: reveal it first.
+standin-bad-name = A name is one word of up to 32 characters, not a number.
+standin-name-taken = Another stand-in has that name.

@@ -204,30 +204,39 @@ impl FrameLimit {
 }
 
 /// What `/standin` asks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StandInCommand {
-    New { follow: bool },
-    Adopt(u32),
+    New {
+        follow: bool,
+    },
+    /// Each `String` first names a stand-in by its number or its name.
+    Adopt(String),
     Release,
-    Remove(u32),
-    Follow(u32, bool),
+    Delete(String),
+    Hide(String),
+    Reveal(String),
+    Rename(String, String),
+    Follow(String, bool),
     List,
     Usage,
 }
 
 impl StandInCommand {
     fn parse(i: &mut Scanner<'_>) -> Self {
-        let number = |i: &mut Scanner<'_>| i.word().and_then(|w| w.parse::<u32>().ok());
+        let who = |i: &mut Scanner<'_>| i.word().map(str::to_owned);
         let command = match i.word() {
             Some("new") => match i.word() {
                 None => Some(Self::New { follow: false }),
                 Some("follow") => Some(Self::New { follow: true }),
                 _ => None,
             },
-            Some("adopt") => number(i).map(Self::Adopt),
+            Some("adopt") => who(i).map(Self::Adopt),
             Some("release") => Some(Self::Release),
-            Some("remove") => number(i).map(Self::Remove),
-            Some("follow") => number(i).and_then(|n| match i.word() {
+            Some("delete" | "remove") => who(i).map(Self::Delete),
+            Some("hide") => who(i).map(Self::Hide),
+            Some("reveal") => who(i).map(Self::Reveal),
+            Some("rename") => who(i).and_then(|n| who(i).map(|name| Self::Rename(n, name))),
+            Some("follow") => who(i).and_then(|n| match i.word() {
                 Some("on") => Some(Self::Follow(n, true)),
                 Some("off") => Some(Self::Follow(n, false)),
                 _ => None,
@@ -572,14 +581,18 @@ mod tests {
         for (text, want) in [
             ("/standin new", S::New { follow: false }),
             ("/standin new follow", S::New { follow: true }),
-            ("/standin adopt 3", S::Adopt(3)),
+            ("/standin adopt 3", S::Adopt("3".into())),
             ("/standin release", S::Release),
-            ("/standin remove 2", S::Remove(2)),
-            ("/standin follow 2 on", S::Follow(2, true)),
-            ("/standin follow 2 off", S::Follow(2, false)),
+            ("/standin delete Rose", S::Delete("Rose".into())),
+            ("/standin remove 2", S::Delete("2".into())),
+            ("/standin hide Rose", S::Hide("Rose".into())),
+            ("/standin reveal 2", S::Reveal("2".into())),
+            ("/standin rename 2 Rose", S::Rename("2".into(), "Rose".into())),
+            ("/standin follow 2 on", S::Follow("2".into(), true)),
+            ("/standin follow Rose off", S::Follow("Rose".into(), false)),
             ("/standin list", S::List),
             ("/standin", S::Usage),
-            ("/standin adopt me", S::Usage),
+            ("/standin rename 2", S::Usage),
             ("/standin new later", S::Usage),
         ] {
             assert_eq!(cmd(text), Some(Command::StandIn(want)), "{text}");

@@ -296,6 +296,25 @@ pub fn draw_attachments(ctx: &egui::Context, world: &World, scene: &Scene) {
     }
 }
 
+/// The name over each local stand-in (app/standins.rs): each anchor is in
+/// render space.
+pub fn standin_tags(ctx: &egui::Context, projector: &Projector, tags: &[(Vec3, String)]) {
+    let painter = world_painter(ctx);
+    for (anchor, name) in tags {
+        if let Some((point, _)) = projector.project(*anchor) {
+            super::floating_text::paint(
+                &painter,
+                name.clone(),
+                point,
+                super::floating_text::WORLD_SIZE,
+                Color32::WHITE, // theme-guard: content — text in the world, as llSetText
+                1.0,
+                None,
+            );
+        }
+    }
+}
+
 /// The name plate style of the avatar tags (`ui::nameplate`): what the
 /// plates remember and what they read besides the world.
 pub struct PlateFrame<'a> {

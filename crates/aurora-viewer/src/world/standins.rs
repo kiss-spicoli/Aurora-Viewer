@@ -32,10 +32,9 @@ pub const MAX_STANDINS: usize = 40;
 const FIRST_LOCAL: u32 = 0xFFF4_0000;
 const LOCALS_EACH: u32 = 0x1000;
 /// Half the default body height, as `AgentState`'s own simulation.
-const STAND: f32 = 0.84;
-/// Higher than this over the land, it was made on a floor: it walks on that
-/// height (objects are not collided with).
-const PLATFORM: f32 = 1.0;
+pub const STAND: f32 = 0.84;
+/// A name is one word of at most this many characters.
+const MAX_NAME: usize = 32;
 
 #[derive(Debug)]
 pub struct StandIn {
@@ -48,8 +47,11 @@ pub struct StandIn {
     agent: AgentState,
     /// The region its place is in.
     region: RegionHandle,
-    /// The floor it walks on when made above the land.
-    floor: Option<f32>,
+    /// Just made or brought along: not yet put down on what is under it.
+    unsettled: bool,
+    /// The user's name for it.
+    name: Option<String>,
+    hidden: bool,
     drawn: bool,
     playing: Vec<PlayingAnimation>,
     /// Where it was from us when we left, to arrive the same way.
@@ -75,6 +77,18 @@ pub enum Refusal {
     NoSuchStandIn,
     /// It waits in another region, or is not drawn yet.
     NotHere,
+    Hidden,
+    /// Not one word, too long, or a number.
+    BadName,
+    NameTaken,
+}
+
+impl StandIn {
+    fn name(&self) -> String {
+        self.name
+            .clone()
+            .unwrap_or_else(|| aurora_i18n::tr!("standin-made", number = self.number).to_string())
+    }
 }
 
 /// What [`World::update_standins`] changed that the app follows.
@@ -137,6 +151,92 @@ impl World {
         out
     }
 
+    pub fn standin_name(&self, number: u32) -> Option<String> {
+        self.standins.position_of(number).map(|i| self.standins.list[i].name())
+    }
+
+    /// The stand-in of a number or of a name (any case).
+    pub fn find_standin(&self, who: &str) -> Option<u32> {
+        if let Ok(number) = who.parse::<u32>() {
+            return self.standins.position_of(number).map(|_| number);
+        }
+        let who = who.to_lowercase();
+        self.standins.list.iter().find(|s| s.name().to_lowercase() == who).map(|s| s.number)
+    }
+
+    pub fn rename_standin(&mut self, number: u32, name: &str) -> Result<(), Refusal> {
+        let index = self.standins.position_of(number).ok_or(Refusal::NoSuchStandIn)?;
+        let good = !name.is_empty()
+            && name.chars().count() <= MAX_NAME
+            && !name.chars().any(|c| c.is_whitespace() || c.is_control())
+            && name.parse::<u32>().is_err();
+        if !good {
+            return Err(Refusal::BadName);
+        }
+        if self.find_standin(name).is_some_and(|other| other != number) {
+            return Err(Refusal::NameTaken);
+        }
+        self.standins.list[index].name = Some(name.to_owned());
+        Ok(())
+    }
+
+    /// Hidden: not drawn, its place and name kept. An adopted one is released.
+    pub fn set_standin_hidden(&mut self, number: u32, hidden: bool) -> Result<(), Refusal> {
+        let index = self.standins.position_of(number).ok_or(Refusal::NoSuchStandIn)?;
+        if hidden && self.standins.adopted == Some(number) {
+            self.release_standin();
+        }
+        self.standins.list[index].hidden = hidden;
+        let s = &self.standins.list[index];
+        if hidden {
+            self.undraw_standin(index);
+        } else if !s.drawn && Some(s.region) == self.main_region && self.arrived() {
+            self.draw_standin(index);
+        }
+        Ok(())
+    }
+
+    pub fn standin_hidden(&self, number: u32) -> bool {
+        self.standins.position_of(number).is_some_and(|i| self.standins.list[i].hidden)
+    }
+
+    /// (name, object id, flying) of each drawn stand-in, for its name tag.
+    pub fn standin_tags(&self) -> Vec<(String, Uuid, bool)> {
+        let flying = |s: &StandIn| {
+            if self.standins.adopted == Some(s.number) {
+                self.agent.flying
+            } else {
+                s.agent.flying
+            }
+        };
+        let drawn = self.standins.list.iter().filter(|s| s.drawn);
+        drawn.map(|s| (s.name(), s.id, flying(s))).collect()
+    }
+
+    /// Drawn stand-ins still to be put down, and where they are.
+    pub fn unsettled_standins(&self) -> Vec<(u32, Vec3)> {
+        self.standins
+            .list
+            .iter()
+            .filter(|s| s.drawn && s.unsettled && self.standins.adopted != Some(s.number))
+            .map(|s| (s.number, s.agent.position))
+            .collect()
+    }
+
+    /// Stand it on `floor`, unless it flies.
+    pub fn settle_standin(&mut self, number: u32, floor: Option<f32>) {
+        let Some(index) = self.standins.position_of(number) else {
+            return;
+        };
+        let s = &mut self.standins.list[index];
+        s.unsettled = false;
+        if let Some(floor) = floor.filter(|_| !s.agent.flying) {
+            let position = s.agent.position.with_z(floor + STAND);
+            s.agent = AgentState::standing_at(position, s.agent.yaw);
+            self.place_standin(index);
+        }
+    }
+
     /// (number, follows our teleports, adopted, drawn) of each stand-in.
     pub fn standin_list(&self) -> Vec<(u32, bool, bool, bool)> {
         self.standins
@@ -170,8 +270,6 @@ impl World {
         let at = Vec3::new(2.0 + (slot / 5) as f32 * 1.2, ((slot % 5) as f32 - 2.0) * 1.0, 0.0);
         let position = self.agent.position + facing * at;
         let yaw = self.agent.yaw + std::f32::consts::PI;
-        let land = self.ground_height(position);
-        let floor = land.filter(|land| position.z - STAND > land + PLATFORM).map(|_| position.z - STAND);
         let id = Uuid::from_u128(self.agent_id.as_u128() ^ 0x7374_616e_6469_6e00_0000_0000_0000_0000 ^ u128::from(number));
         self.standins.list.push(StandIn {
             number,
@@ -180,7 +278,9 @@ impl World {
             follows_teleport,
             agent: AgentState::standing_at(position, yaw),
             region,
-            floor,
+            unsettled: true,
+            name: None,
+            hidden: false,
             drawn: false,
             playing: vec![PlayingAnimation::from_signal(ANIM_STAND, 1, Instant::now(), None)],
             offset: None,
@@ -214,6 +314,9 @@ impl World {
         let index = self.standins.position_of(number).ok_or(Refusal::NoSuchStandIn)?;
         if self.standins.adopted == Some(number) {
             return Ok(());
+        }
+        if self.standins.list[index].hidden {
+            return Err(Refusal::Hidden);
         }
         if !self.standins.list[index].drawn {
             return Err(Refusal::NotHere);
@@ -261,16 +364,13 @@ impl World {
     }
 
     /// Walk and fly the adopted stand-in by the keys: there is no simulator
-    /// for it. It follows the land, not objects.
-    pub fn drive_standin(&mut self, input: &MoveInput, mouselook: bool, dt: f32, automatic_land: bool) {
+    /// for it. `floor` is what is under it, object or land (the app asks the
+    /// scene); walls are not collided with.
+    pub fn drive_standin(&mut self, input: &MoveInput, mouselook: bool, floor: Option<f32>, dt: f32, automatic_land: bool) {
         let Some(index) = self.standins.adopted.and_then(|n| self.standins.position_of(n)) else {
             return;
         };
-        let floor = self.standins.list[index].floor;
-        let ground = self
-            .ground_height(self.agent.position)
-            .map(|land| floor.map_or(land, |f| f.max(land)));
-        self.agent.simulate_locally(input, mouselook, ground, dt, automatic_land);
+        self.agent.simulate_locally(input, mouselook, floor, dt, automatic_land);
         self.agent.position = self.agent.server_pos;
         let speed = self.agent.velocity.truncate().length();
         let animation = match (self.agent.flying, speed) {
@@ -355,7 +455,7 @@ impl World {
             let s = &self.standins.list[index];
             let here = Some(s.region) == main;
             if !arrived || !here {
-                if s.drawn {
+                if s.drawn || (s.hidden && here && s.offset.is_none()) {
                     // (our place still the one we left: the region changes
                     // before it does)
                     let offset = s.agent.position - ours;
@@ -375,10 +475,13 @@ impl World {
                 let (yaw, flying) = (s.agent.yaw, s.agent.flying);
                 s.agent = AgentState::standing_at(position, yaw);
                 s.agent.flying = flying;
-                s.floor = Some(position.z - STAND);
+                s.unsettled = true;
                 if let Some(region) = main {
                     s.region = region;
                 }
+            }
+            if self.standins.list[index].hidden {
+                continue;
             }
             if self.standins.list[index].drawn {
                 self.place_standin(index);
@@ -475,7 +578,7 @@ mod tests {
         assert_eq!(w.driven_id(), w.standins.list[0].id);
         assert_eq!(w.own_agent().position, ours);
         for _ in 0..30 {
-            w.drive_standin(&walk(), false, 0.033, true);
+            w.drive_standin(&walk(), false, None, 0.033, true);
             assert_eq!(w.update_standins(0.033), None);
         }
         assert!(at(&w, n).distance(before) > 2.0, "walked {}", at(&w, n).distance(before));
@@ -525,7 +628,9 @@ mod tests {
                 follows_teleport: false,
                 agent: AgentState::default(),
                 region,
-                floor: None,
+                unsettled: false,
+                name: None,
+                hidden: false,
                 drawn: false,
                 playing: Vec::new(),
                 offset: None,
@@ -543,7 +648,7 @@ mod tests {
         for cycle in 0..500 {
             let n = numbers[cycle * 7 % numbers.len()];
             w.adopt_standin(n).expect("adopted");
-            w.drive_standin(&walk(), false, 0.02, true);
+            w.drive_standin(&walk(), false, None, 0.02, true);
             w.update_standins(0.02);
             assert!(w.agent.position.is_finite());
             if cycle % 3 == 0 {
@@ -584,6 +689,57 @@ mod tests {
         w.main_region = Some(home);
         w.update_standins(0.02);
         assert!(w.standin_list().iter().all(|s| s.3));
+    }
+
+    #[test]
+    fn names_are_unique_and_find_their_standin() {
+        let mut w = world();
+        let a = w.new_standin(false).expect("made");
+        let b = w.new_standin(false).expect("made");
+        w.rename_standin(a, "Rose").expect("named");
+        assert_eq!(w.find_standin("rose"), Some(a));
+        assert_eq!(w.find_standin(&b.to_string()), Some(b));
+        assert_eq!(w.rename_standin(b, "ROSE"), Err(Refusal::NameTaken));
+        w.rename_standin(a, "rose").expect("its own name, another case");
+        for bad in ["", "7", "two words", &"x".repeat(MAX_NAME + 1)] {
+            assert_eq!(w.rename_standin(b, bad), Err(Refusal::BadName), "{bad:?}");
+        }
+        assert_eq!(w.find_standin("nobody"), None);
+    }
+
+    #[test]
+    fn a_hidden_standin_keeps_its_place_and_is_revealed_there() {
+        let mut w = world();
+        let n = w.new_standin(false).expect("made");
+        let place = at(&w, n);
+        w.adopt_standin(n).expect("adopted");
+        w.set_standin_hidden(n, true).expect("hidden");
+        assert_eq!(w.adopted_standin(), None, "released first");
+        assert!(w.standin_tags().is_empty());
+        w.update_standins(0.02);
+        assert!(!w.standin_list()[0].3, "stays undrawn");
+        assert_eq!(w.adopt_standin(n), Err(Refusal::Hidden));
+        w.set_standin_hidden(n, false).expect("revealed");
+        assert!(at(&w, n).distance(place) < 0.01);
+    }
+
+    #[test]
+    fn a_standin_stands_on_the_floor_given() {
+        let mut w = world();
+        let n = w.new_standin(false).expect("made");
+        assert_eq!(w.unsettled_standins().len(), 1);
+        w.settle_standin(n, Some(30.0));
+        assert!((at(&w, n).z - (30.0 + STAND)).abs() < 0.01);
+        assert!(w.unsettled_standins().is_empty());
+        w.adopt_standin(n).expect("adopted");
+        for _ in 0..30 {
+            w.drive_standin(&walk(), false, Some(30.0), 0.033, true);
+        }
+        assert!((w.agent.position.z - (30.0 + STAND)).abs() < 0.01, "walks on it");
+        for _ in 0..90 {
+            w.drive_standin(&walk(), false, Some(20.0), 0.033, true);
+        }
+        assert!((w.agent.position.z - (20.0 + STAND)).abs() < 0.01, "falls off its edge");
     }
 
     #[test]

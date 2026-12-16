@@ -17756,8 +17756,8 @@ world-ban-wall-pass = Pass disponible
 
 ## Local stand-ins (app/standins.rs)
 standin-made = Doublure { $number }
-standin-adopted = Vous pilotez maintenant la doublure { $number }. Vous seul la voyez.
-standin-released = Vous avez quitté la doublure { $number }.
+standin-adopted = Vous pilotez maintenant { $name }. Vous seul la voyez.
+standin-released = Vous avez quitté { $name }.
 standin-none = Il n’y a aucune doublure.
 standin-is-adopted = pilotée
 standin-follows = suit les téléportations
@@ -17767,4 +17767,12 @@ standin-full = Plus de place pour une autre doublure.
 standin-unknown = Aucune doublure ne porte ce numéro.
 standin-not-here = Cette doublure se trouve ailleurs.
 standin-not-sent = Non fait pendant le pilotage d’une doublure : { $action }.
-standin-usage = Utilisation : /standin new [follow], adopt N, release, remove N, follow N on|off, list
+standin-usage = Utilisation : /standin new [follow], adopt QUI, release, hide QUI, reveal QUI, delete QUI, rename QUI NOM, follow QUI on|off, list (QUI : numéro ou nom)
+standin-named = La doublure { $number } s’appelle maintenant { $name }.
+standin-hidden = { $name } est masquée.
+standin-revealed = { $name } est de nouveau affichée.
+standin-deleted = { $name } est supprimée.
+standin-is-hidden = masquée
+standin-hidden-refusal = Cette doublure est masquée : affichez-la d’abord.
+standin-bad-name = Un nom est un seul mot de 32 caractères au plus, pas un nombre.
+standin-name-taken = Une autre doublure porte déjà ce nom.

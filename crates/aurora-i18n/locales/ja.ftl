@@ -17533,8 +17533,8 @@ world-ban-wall-pass = 入場許可を販売中
 
 ## Local stand-ins (app/standins.rs)
 standin-made = 代役 { $number }
-standin-adopted = 代役 { $number } を操作しています。見えるのはあなただけです。
-standin-released = 代役 { $number } の操作を終了しました。
+standin-adopted = { $name } を操作しています。見えるのはあなただけです。
+standin-released = { $name } の操作を終了しました。
 standin-none = 代役はありません。
 standin-is-adopted = 操作中
 standin-follows = テレポートに追従
@@ -17544,4 +17544,12 @@ standin-full = これ以上代役を作れません。
 standin-unknown = その番号の代役はありません。
 standin-not-here = その代役は別の場所にいます。
 standin-not-sent = 代役の操作中は実行されません: { $action }。
-standin-usage = 使い方: /standin new [follow], adopt N, release, remove N, follow N on|off, list
+standin-usage = 使い方: /standin new [follow], adopt 対象, release, hide 対象, reveal 対象, delete 対象, rename 対象 名前, follow 対象 on|off, list（対象は番号か名前）
+standin-named = 代役 { $number } の名前を { $name } にしました。
+standin-hidden = { $name } を隠しました。
+standin-revealed = { $name } を再表示しました。
+standin-deleted = { $name } を削除しました。
+standin-is-hidden = 非表示
+standin-hidden-refusal = その代役は非表示です。先に再表示してください。
+standin-bad-name = 名前は32文字以内の1語で、数字だけにはできません。
+standin-name-taken = その名前は別の代役が使っています。

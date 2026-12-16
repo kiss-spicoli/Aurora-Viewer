@@ -4542,9 +4542,13 @@ That ignored test creates and removes its own isolated profile.
   made through the same calls as `/standin`. `walk` makes five, adopts the
   first, walks it for 120 frames, checks that our avatar did not move, that
   no movement key is sent and that an action is refused, then releases it.
+  It then checks standing on the floor, renaming, the turn option, hide,
+  reveal, delete and that the camera view is found again, and flies it seen
+  from the side.
   `stress` makes eight, adopts and releases them in turn for 1200 frames and
   removes them all. The log ends with `demo standins: PASS` or `FAIL`; a
-  screenshot of the walk is `AURORA_CAPTURE_FRAMES=750`.
+  screenshot of the walk is `AURORA_CAPTURE_FRAMES=750`, of the flight
+  `1100`, of the name tags `1300`.
 - **`AURORA_DEMO_COUPLE=1|leave|clip|hover|mirror`**: Nova stands beside you from frame 400
   and accepts an Ask 1.5 s later, as a resident would. Open the animation
   editor (Avatar Studio › Animate), Clip page: Ask Nova, then Use as B. The

@@ -1587,6 +1587,22 @@ impl Camera {
     }
 
     /// Back to the default view without animation (login, teleport).
+    /// Third person behind the avatar, nothing kept of an earlier view, and
+    /// without turning the avatar (app/standins.rs).
+    pub fn default_view(&mut self) {
+        self.clear_flycam();
+        self.mode = CameraMode::ThirdPerson;
+        self.focus_on_avatar = true;
+        self.focus_object = None;
+        self.focus_geom = None;
+        self.orbit_yaw = 0.0;
+        self.pitch = 0.0;
+        self.roll = 0.0;
+        self.zoom_fraction = 1.0;
+        self.fov_zoom = 0.0;
+        self.snap();
+    }
+
     pub fn snap(&mut self) {
         self.initialized = false;
         self.anim = None;
