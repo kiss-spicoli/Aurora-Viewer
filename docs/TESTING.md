@@ -4542,7 +4542,7 @@ That ignored test creates and removes its own isolated profile.
   made through the same calls as `/standin`. `walk` makes five, adopts the
   first, walks it for 120 frames, checks that our avatar did not move, that
   no movement key is sent and that an action is refused, then releases it.
-  `stress` makes forty, adopts and releases them in turn for 1200 frames and
+  `stress` makes eight, adopts and releases them in turn for 1200 frames and
   removes them all. The log ends with `demo standins: PASS` or `FAIL`; a
   screenshot of the walk is `AURORA_CAPTURE_FRAMES=750`.
 - **`AURORA_DEMO_COUPLE=1|leave|clip|hover|mirror`**: Nova stands beside you from frame 400

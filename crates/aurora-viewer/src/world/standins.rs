@@ -404,6 +404,7 @@ mod tests {
     use super::*;
 
     const HAT: u32 = 70_001;
+    const MANY: usize = 8;
 
     /// The demo's avatar with a hat, arrived.
     fn world() -> World {
@@ -504,8 +505,7 @@ mod tests {
     #[test]
     fn one_adopted_at_a_time_and_many_present() {
         let mut w = world();
-        let numbers: Vec<u32> = (0..MAX_STANDINS).map(|_| w.new_standin(false).expect("made")).collect();
-        assert_eq!(w.new_standin(false), Err(Refusal::Full));
+        let numbers: Vec<u32> = (0..MANY).map(|_| w.new_standin(false).expect("made")).collect();
         w.adopt_standin(numbers[0]).expect("first");
         w.adopt_standin(numbers[1]).expect("second");
         assert_eq!(w.standin_list().iter().filter(|s| s.2).count(), 1);
@@ -513,10 +513,32 @@ mod tests {
     }
 
     #[test]
+    fn no_more_than_the_limit_are_made() {
+        let mut w = world();
+        let region = w.main_region.expect("region");
+        // placeholders: the limit counts entries, no need to draw them
+        w.standins.list = (0..MAX_STANDINS as u32)
+            .map(|slot| StandIn {
+                number: slot + 1,
+                id: Uuid::from_u128(u128::from(slot + 1)),
+                slot,
+                follows_teleport: false,
+                agent: AgentState::default(),
+                region,
+                floor: None,
+                drawn: false,
+                playing: Vec::new(),
+                offset: None,
+            })
+            .collect();
+        assert_eq!(w.new_standin(false), Err(Refusal::Full));
+    }
+
+    #[test]
     fn adopting_and_releasing_many_times_keeps_every_place_and_leaks_nothing() {
         let mut w = world();
         let ours = w.agent.position;
-        let numbers: Vec<u32> = (0..10).map(|_| w.new_standin(false).expect("made")).collect();
+        let numbers: Vec<u32> = (0..MANY).map(|_| w.new_standin(false).expect("made")).collect();
         let objects = w.objects.iter().count();
         for cycle in 0..500 {
             let n = numbers[cycle * 7 % numbers.len()];

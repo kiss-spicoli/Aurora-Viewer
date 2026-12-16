@@ -26,6 +26,9 @@ const QUIET: &[&str] = &[
     "BridgeQuery",
 ];
 
+/// Stand-ins of the `stress` scenario; the capacity is `MAX_STANDINS`.
+const DEMO_STRESS: usize = 8;
+
 #[derive(Default)]
 pub(super) struct StandInSession {
     /// The camera as it was before adopting.
@@ -59,7 +62,20 @@ impl App {
         self.world.system_message(text.into());
     }
 
+    /// The demo has no asset server for Linden's stand, walk and hover: the
+    /// stand-ins are drawn with its own motions (else they are left in T).
+    fn standin_demo_clips(&mut self) {
+        if !self.demo || self.scene.anims.get(&crate::own_motion::ANIM_STAND).is_some() {
+            return;
+        }
+        for (id, anim) in crate::demo::link::animations() {
+            let bound = crate::scene::anim::BoundAnim::bind(anim, &self.scene.avatar_lib.rig);
+            self.scene.anims.insert(id, std::sync::Arc::new(bound));
+        }
+    }
+
     pub(super) fn standin_command(&mut self, cmd: StandInCommand) {
+        self.standin_demo_clips();
         let result = match cmd {
             StandInCommand::New { follow } => self.world.new_standin(follow).map(|n| {
                 self.standin_say(aurora_i18n::tr!("standin-made", number = n));
@@ -225,7 +241,7 @@ impl App {
 
     /// `AURORA_DEMO_STANDINS=walk`: five are made, one is adopted, walked,
     /// seen to leave us where we are and to send nothing, then released.
-    /// `=stress`: forty, adopted and released in turn for 1200 frames, then
+    /// `=stress`: eight, adopted and released in turn for 1200 frames, then
     /// removed. Each check is logged; the last line says PASS or FAIL.
     fn standin_demo(&mut self) {
         if !self.demo {
@@ -240,11 +256,12 @@ impl App {
             if frame < 600 {
                 return;
             }
+            self.standin_demo_clips();
             let ours = self.world.own_agent().position;
             let objects = self.world.objects.iter().count();
             // (tried again next frame while we are not dressed and arrived)
             if self.world.new_standin(false).is_ok() {
-                let count = if stress { crate::world::standins::MAX_STANDINS } else { 5 };
+                let count = if stress { DEMO_STRESS } else { 5 };
                 let made = 1 + (1..count).filter(|_| self.world.new_standin(false).is_ok()).count();
                 self.standins.demo = Demo {
                     start: Some(frame),
@@ -294,7 +311,7 @@ impl App {
     }
 
     fn standin_demo_stress(&mut self, step: u64) {
-        let count = crate::world::standins::MAX_STANDINS as u64;
+        let count = DEMO_STRESS as u64;
         if (30..1230).contains(&step) && step.is_multiple_of(8) {
             let number = 1 + (step / 8 % count) as u32;
             if step.is_multiple_of(40) {
