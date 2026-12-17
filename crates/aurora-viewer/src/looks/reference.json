@@ -225,6 +225,7 @@
       0.8999999761581421
     ],
     "fog_density": 0.4000000059604645,
+    "fog_depth": 4.0,
     "fog_drift": 0.3499999940395355,
     "fog_follow_sky": true,
     "fog_follows_fall": false,
