@@ -253,7 +253,8 @@ pub fn apply(s: &mut Settings, name: &str) {
 
 /// The reference look's own sky and water: a morning sun 30 degrees up, low
 /// enough to cast shadows that can be checked, on a sky with a reflection
-/// probe ambiance.
+/// probe ambiance. Nothing in it moves with the clock: the clouds and both
+/// water waves have no scroll, so two pictures of the same view are equal.
 pub fn reference_environment() -> (SkyFrame, WaterFrame) {
     let sun = glam::Vec3::new(0.75, -0.433, 0.5);
     let sky = SkyFrame {
@@ -261,9 +262,15 @@ pub fn reference_environment() -> (SkyFrame, WaterFrame) {
         // a sky with a probe ambiance is not a classic one: left true, the
         // renderer lit it the classic way and the gains did nothing
         can_auto_adjust: false,
+        cloud_scroll_rate: glam::Vec2::ZERO,
         ..SkyFrame::with_sun(sun)
     };
-    (sky, WaterFrame::default())
+    let water = WaterFrame {
+        wave1: glam::Vec2::ZERO,
+        wave2: glam::Vec2::ZERO,
+        ..WaterFrame::default()
+    };
+    (sky, water)
 }
 
 /// Sunlight over ambient light, in stops, from the two gains: how far they
@@ -324,6 +331,15 @@ mod tests {
         let (sky, water) = reference_environment();
         let env = crate::world::env::Environment::from_eep(&sky, &water, glam::Vec2::ZERO, 128.0);
         assert!(!env.sky.classic && !env.sky.no_post);
+    }
+
+    #[test]
+    fn the_reference_environment_does_not_scroll() {
+        let (sky, water) = reference_environment();
+        assert_eq!(sky.cloud_scroll_rate, glam::Vec2::ZERO);
+        assert_eq!((water.wave1, water.wave2), (glam::Vec2::ZERO, glam::Vec2::ZERO));
+        // the rest of the water is the default one, and the zero is in range
+        assert_eq!(water.validated().wave1, glam::Vec2::ZERO);
     }
 
     #[test]
