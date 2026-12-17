@@ -17,6 +17,7 @@
   "avatar_physics_detail": 1.0,
   "blend_order": 0,
   "bloom": false,
+  "camera.fov": 1.0471975803375244,
   "bloom_strength": 0.5,
   "color_blindness": "Off",
   "color_blindness_strength": 1.0,

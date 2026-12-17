@@ -19,7 +19,7 @@ macro_rules! look_fields {
     ($($field:ident),* $(,)?) => {
         /// The settings a look holds.
         #[cfg(test)]
-        pub const KEYS: &[&str] = &[$(stringify!($field)),*];
+        pub const KEYS: &[&str] = &[$(stringify!($field),)* LENS_FOV];
 
         /// The look `s` shows now.
         pub fn read(s: &Settings) -> Map<String, Value> {
@@ -29,6 +29,7 @@ macro_rules! look_fields {
                     look.insert(stringify!($field).to_owned(), v);
                 }
             )*
+            read_lens(s, &mut look);
             look
         }
 
@@ -42,8 +43,28 @@ macro_rules! look_fields {
                     s.$field = v;
                 }
             )*
+            write_lens(s, look);
         }
     };
+}
+
+/// The look key of the field of view: a member of `camera`, which as a whole
+/// (offsets, distance, smoothing) is the person's placement and no look.
+const LENS_FOV: &str = "camera.fov";
+
+fn read_lens(s: &Settings, look: &mut Map<String, Value>) {
+    look.insert(LENS_FOV.to_owned(), Value::from(f64::from(s.camera.fov)));
+}
+
+/// A look without the key, or with a value that is no number, leaves the
+/// person's field of view; the range is the camera's own.
+fn write_lens(s: &mut Settings, look: &Map<String, Value>) {
+    if let Some(fov) = look.get(LENS_FOV).and_then(Value::as_f64)
+        && fov.is_finite()
+    {
+        s.camera.fov = fov as f32;
+        s.camera = std::mem::take(&mut s.camera).sanitized();
+    }
 }
 
 look_fields!(
@@ -303,6 +324,48 @@ mod tests {
         let (sky, water) = reference_environment();
         let env = crate::world::env::Environment::from_eep(&sky, &water, glam::Vec2::ZERO, 128.0);
         assert!(!env.sky.classic && !env.sky.no_post);
+    }
+
+    #[test]
+    fn the_reference_holds_the_default_lens_and_gives_the_persons_back() {
+        let mut s = Settings::default();
+        s.camera.fov = 0.5;
+        set_reference(&mut s, true);
+        assert_eq!(s.camera.fov, crate::camera::DEFAULT_FOV);
+        // a zoom made meanwhile is dropped with the rest
+        s.camera.fov = 1.2;
+        set_reference(&mut s, false);
+        assert_eq!(s.camera.fov, 0.5);
+    }
+
+    #[test]
+    fn a_look_writes_the_field_of_view_and_nothing_else_of_the_camera() {
+        let mut s = Settings::default();
+        s.camera.camera_offset = [1.0, 2.0, 3.0];
+        let mut look = Map::new();
+        look.insert(LENS_FOV.to_owned(), Value::from(0.9));
+        write(&mut s, &look);
+        assert_eq!(s.camera.fov, 0.9);
+        assert_eq!(s.camera.camera_offset, [1.0, 2.0, 3.0]);
+        // no key, or no number: left as it is
+        write(&mut s, &Map::new());
+        look.insert(LENS_FOV.to_owned(), Value::from("wide"));
+        write(&mut s, &look);
+        assert_eq!(s.camera.fov, 0.9);
+        // out of range: the camera's own bound
+        look.insert(LENS_FOV.to_owned(), Value::from(10.0));
+        write(&mut s, &look);
+        assert!(s.camera.fov < 10.0);
+    }
+
+    #[test]
+    fn a_saved_look_keeps_the_field_of_view() {
+        let mut s = Settings::default();
+        s.camera.fov = 0.8;
+        save(&mut s, "Tele");
+        s.camera.fov = 1.0;
+        apply(&mut s, "Tele");
+        assert_eq!(s.camera.fov, 0.8);
     }
 
     #[test]
