@@ -1,0 +1,302 @@
+//! Looks: named sets of the settings that decide how the 3D view is drawn,
+//! and the Aurora reference look, a complete one that is switched on over
+//! the user's values and off again (ui/looks_window.rs).
+//!
+//! A look holds every render setting but the particle ones, which it leaves
+//! as they are.
+
+use crate::settings::Settings;
+use crate::world::eep::{SkyFrame, WaterFrame};
+use serde_json::{Map, Value};
+
+/// The reference look, every field of [`KEYS`].
+const REFERENCE: &str = include_str!("reference.json");
+
+/// A sun or ambient gain stays in this range.
+pub const GAIN_RANGE: std::ops::RangeInclusive<f32> = 0.0..=3.0;
+
+macro_rules! look_fields {
+    ($($field:ident),* $(,)?) => {
+        /// The settings a look holds.
+        #[cfg(test)]
+        pub const KEYS: &[&str] = &[$(stringify!($field)),*];
+
+        /// The look `s` shows now.
+        pub fn read(s: &Settings) -> Map<String, Value> {
+            let mut look = Map::new();
+            $(
+                if let Ok(v) = serde_json::to_value(&s.$field) {
+                    look.insert(stringify!($field).to_owned(), v);
+                }
+            )*
+            look
+        }
+
+        /// Write `look` in `s`; a field it lacks, or that this build cannot
+        /// read, is left as it is.
+        pub fn write(s: &mut Settings, look: &Map<String, Value>) {
+            $(
+                if let Some(v) = look.get(stringify!($field))
+                    && let Ok(v) = serde_json::from_value(v.clone())
+                {
+                    s.$field = v;
+                }
+            )*
+        }
+    };
+}
+
+look_fields!(
+    // light balance and image
+    sun_gain,
+    ambient_gain,
+    exposure,
+    tonemapper,
+    tonemap_mix,
+    sharpen,
+    glow,
+    bloom,
+    bloom_strength,
+    hdr_emissive,
+    color_blindness,
+    color_blindness_strength,
+    world_look,
+    dof,
+    motion_blur,
+    // shadows, occlusion, indirect light, reflections
+    shadows,
+    shadow_quality,
+    shadow_softness,
+    projector_shadows,
+    projector_shadow_limit,
+    ssao,
+    ao_method,
+    gtao_quality,
+    ssr,
+    reflection_probes,
+    probe_count,
+    probe_range,
+    water_reflections,
+    mirrors,
+    // sampling and scaling
+    anisotropy,
+    antialiasing,
+    specular_aa,
+    normal_precision,
+    render_scale_percent,
+    fsr_sharpness,
+    dlss,
+    dlss_model,
+    dlss_rr,
+    dlss_rr_model,
+    metalfx,
+    metalfx_reactive,
+    // ray tracing
+    ray_tracing,
+    rt_quality,
+    // detail and distance
+    draw_distance,
+    lod_factor,
+    tree_lod_factor,
+    smooth_lod,
+    object_fade,
+    occlusion_culling,
+    max_avatars,
+    loading_avatars,
+    local_light_count,
+    max_complexity,
+    max_attachment_area,
+    max_texture_resolution,
+    texture_budget_auto,
+    texture_budget_mb,
+    blend_order,
+    render_exceptions,
+    large_surface_protection,
+    large_surface_prim_threshold,
+    large_surface_sculpt_threshold,
+    large_surface_frame_max,
+    autotune,
+    // sky, water, weather
+    reference_sky,
+    time_of_day,
+    force_midday,
+    colored_sky_ambient,
+    volumetric_clouds,
+    sun_rays,
+    sun_rays_strength,
+    planet_curvature,
+    planet_radius_km,
+    far_terrain,
+    far_objects,
+    night_sky,
+    water_effects,
+    sea,
+    weather,
+    // motion that shows in a still
+    avatar_physics,
+    avatar_physics_detail,
+    reduce_motion,
+    stage_light,
+    // the rest of the reference's fields
+    contact_shadows,
+    shadow_intensity,
+    soft_shadows,
+    screen_indirect_light,
+    screen_indirect_intensity,
+    render_scale_auto,
+    fsr_quality,
+    fsr_fg,
+    dlss_fg,
+    rt_gi_probes,
+    rt_lamp_softness,
+    rt_shadow_lamps,
+    rt_sun_softness,
+    far_terrain_km,
+    night_sky_gain,
+    night_sky_hour,
+    night_sky_latitude,
+    night_sky_longitude,
+    night_sky_milky_way,
+    night_sky_place,
+    lod_lighten,
+    lod_repair,
+    lod_worn_distance,
+    lod_worn_original,
+    others_attached_lights,
+    draw_distance_stepping,
+);
+
+/// A look the user saved.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SavedLook {
+    pub values: Map<String, Value>,
+}
+
+fn reference() -> Map<String, Value> {
+    serde_json::from_str(REFERENCE).unwrap_or_default()
+}
+
+/// Is the reference look on?
+pub fn reference_on(s: &Settings) -> bool {
+    s.look_held.is_some()
+}
+
+/// Switch the reference look on (the user's look is kept aside) or off (it
+/// comes back, and what was changed meanwhile is dropped).
+pub fn set_reference(s: &mut Settings, on: bool) {
+    if on == reference_on(s) {
+        return;
+    }
+    // the user's own values, without what the photo quality, the draw
+    // distance stepping or Autotune hold over them
+    let held = if on { Some(read(&s.to_saved())) } else { None };
+    let restore = s.look_held.take();
+    s.photo_held = None;
+    s.draw_stepping = None;
+    s.autotune_hold = None;
+    match held {
+        Some(held) => {
+            write(s, &reference());
+            s.look_held = Some(Box::new(held));
+        }
+        None => {
+            if let Some(mine) = restore {
+                write(s, &mine);
+            }
+        }
+    }
+}
+
+/// Keep the look shown as `name` (a known name is replaced).
+pub fn save(s: &mut Settings, name: &str) {
+    let name = name.trim();
+    if name.is_empty() {
+        return;
+    }
+    let values = if reference_on(s) { read(s) } else { read(&s.to_saved()) };
+    s.looks.insert(name.to_owned(), SavedLook { values });
+}
+
+/// Make the saved look `name` the user's own values.
+pub fn apply(s: &mut Settings, name: &str) {
+    let Some(look) = s.looks.get(name).cloned() else {
+        return;
+    };
+    set_reference(s, false);
+    s.photo_held = None;
+    s.draw_stepping = None;
+    s.autotune_hold = None;
+    write(s, &look.values);
+}
+
+/// The reference look's own sky and water: a morning sun 30 degrees up, low
+/// enough to cast shadows that can be checked, on a sky with a reflection
+/// probe ambiance.
+pub fn reference_environment() -> (SkyFrame, WaterFrame) {
+    let sun = glam::Vec3::new(0.75, -0.433, 0.5);
+    let sky = SkyFrame {
+        probe_ambiance: 1.0,
+        ..SkyFrame::with_sun(sun)
+    };
+    (sky, WaterFrame::default())
+}
+
+/// Sunlight over ambient light, in stops, from the two gains: how far they
+/// move the contrast between lit and shadowed surfaces.
+pub fn contrast_stops(sun: f32, ambient: f32) -> Option<f32> {
+    (sun > 0.0 && ambient > 0.0).then(|| (sun / ambient).log2())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_reference_is_complete_and_valid() {
+        let reference = reference();
+        for key in KEYS {
+            assert!(reference.contains_key(*key), "missing {key}");
+        }
+        assert_eq!(reference.len(), KEYS.len());
+        let mut s = Settings::default();
+        set_reference(&mut s, true);
+        assert_eq!(read(&s.sanitized()), reference);
+    }
+
+    #[test]
+    fn switching_off_gives_the_users_look_back() {
+        let mut s = Settings {
+            exposure: 0.7,
+            max_particles: 123,
+            ..Default::default()
+        };
+        let mine = read(&s);
+        set_reference(&mut s, true);
+        assert_eq!(s.max_particles, 123);
+        s.exposure = 1.9;
+        // what is saved meanwhile is the user's
+        assert_eq!(read(&s.to_saved()), mine);
+        set_reference(&mut s, false);
+        assert_eq!(read(&s), mine);
+    }
+
+    #[test]
+    fn a_saved_look_keeps_what_was_changed_over_the_reference() {
+        let mut s = Settings::default();
+        set_reference(&mut s, true);
+        s.sun_gain = 1.5;
+        save(&mut s, " Harder sun ");
+        set_reference(&mut s, false);
+        assert_eq!(s.sun_gain, 1.0);
+        apply(&mut s, "Harder sun");
+        assert_eq!((s.sun_gain, s.reference_sky), (1.5, true));
+        assert!(!reference_on(&s));
+    }
+
+    #[test]
+    fn contrast_is_zero_at_equal_gains() {
+        assert_eq!(contrast_stops(1.0, 1.0), Some(0.0));
+        assert_eq!(contrast_stops(2.0, 0.5), Some(2.0));
+        assert_eq!(contrast_stops(0.0, 1.0), None);
+    }
+}

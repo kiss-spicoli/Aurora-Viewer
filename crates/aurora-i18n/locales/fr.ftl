@@ -17755,3 +17755,22 @@ world-ban-wall-banned = Accès interdit
 world-ban-wall-group = Réservé au groupe
 world-ban-wall-list = Accès sur liste
 world-ban-wall-pass = Pass disponible
+
+## Looks window
+looks-title = Rendus
+looks-menu = Rendus…
+looks-reference = Rendu de référence Aurora
+looks-reference-hint = Désactivez-le pour retrouver vos réglages. Les changements faits entre-temps sont perdus sauf s'ils sont enregistrés comme rendu.
+looks-balance = Équilibre de la lumière
+looks-sun-gain = Gain du soleil
+looks-ambient-gain = Gain de l'ambiance
+looks-contrast = Éclairé contre ombré : { $stops } IL
+looks-reset = Réinitialiser
+looks-saved = Rendus enregistrés
+looks-name-hint = Nom du rendu
+looks-save = Enregistrer
+looks-replace = Remplacer
+looks-none = Aucun rendu enregistré
+looks-apply = Appliquer
+looks-delete = Supprimer
+looks-delete-confirm = Supprimer ?
