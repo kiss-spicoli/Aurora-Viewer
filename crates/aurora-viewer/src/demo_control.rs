@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use glam::Vec3;
 
 use crate::settings::Settings;
-use crate::ui::environment::{azimuth_elevation, rotation_from, SLIDER_SCALE_GLOW_B, SLIDER_SCALE_GLOW_R};
+use crate::ui::environment::{SLIDER_SCALE_GLOW_B, SLIDER_SCALE_GLOW_R, azimuth_elevation, rotation_from};
 use crate::world::eep::SkyFrame;
 
 /// Frames between two looks at the file.
