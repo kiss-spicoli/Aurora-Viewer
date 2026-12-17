@@ -34,6 +34,8 @@ use store::{Saved, SavedStandIn};
 
 /// Our outfit has to stay the same this long before stand-ins are redressed (s).
 const OUTFIT_SETTLE: f32 = 0.5;
+/// Seconds a follower waits after arriving before it is put on the floor.
+const ARRIVAL_WAIT: f32 = 3.0;
 
 pub const MAX_STANDINS: usize = 40;
 /// A duplicate is not put within this of another stand-in (m).
@@ -60,6 +62,10 @@ pub struct StandIn {
     region: RegionHandle,
     /// Just made or brought along: not yet put down on what is under it.
     unsettled: bool,
+    /// Brought along to another region: seconds to wait, and for the land
+    /// under it to arrive, before it is put down (the new region's land and
+    /// objects are not there at once, and a height map reads 0 until they are).
+    arrival_wait: Option<f32>,
     /// The user's name for it.
     name: Option<String>,
     hidden: bool,
@@ -300,6 +306,10 @@ impl World {
             .list
             .iter()
             .filter(|s| s.drawn && s.unsettled && self.standins.adopted != Some(s.number))
+            .filter(|s| {
+                s.arrival_wait
+                    .is_none_or(|left| left <= 0.0 && self.terrain_known(s.agent.position))
+            })
             .map(|s| (s.number, s.agent.position))
             .collect()
     }
@@ -311,6 +321,7 @@ impl World {
         };
         let s = &mut self.standins.list[index];
         s.unsettled = false;
+        s.arrival_wait = None;
         if let Some(floor) = floor.filter(|_| !s.agent.flying) {
             let position = s.agent.position.with_z(floor + STAND);
             s.agent = AgentState::standing_at(position, s.agent.yaw);
@@ -419,6 +430,7 @@ impl World {
             agent,
             region,
             unsettled: true,
+            arrival_wait: None,
             name: None,
             hidden,
             drawn: false,
@@ -606,6 +618,7 @@ impl World {
                 agent,
                 region: kept.region,
                 unsettled: false,
+                arrival_wait: None,
                 name: None,
                 hidden: kept.hidden,
                 drawn: false,
@@ -779,6 +792,11 @@ impl World {
             self.redress_standins(dt);
         }
         let ours = self.own_agent().position;
+        for s in &mut self.standins.list {
+            if let Some(left) = &mut s.arrival_wait {
+                *left -= dt;
+            }
+        }
         for index in 0..self.standins.list.len() {
             let s = &self.standins.list[index];
             let here = Some(s.region) == main;
@@ -804,6 +822,7 @@ impl World {
                 s.agent = AgentState::standing_at(position, yaw);
                 s.agent.flying = flying;
                 s.unsettled = true;
+                s.arrival_wait = Some(ARRIVAL_WAIT);
                 if let Some(region) = main {
                     s.region = region;
                 }
@@ -982,6 +1001,7 @@ mod tests {
                 agent: AgentState::default(),
                 region,
                 unsettled: false,
+                arrival_wait: None,
                 name: None,
                 hidden: false,
                 drawn: false,
@@ -1232,6 +1252,34 @@ mod tests {
             w.drive_standin(&walk(), false, Some(20.0), 0.033, true);
         }
         assert!((w.agent.position.z - (20.0 + STAND)).abs() < 0.01, "falls off its edge");
+    }
+
+    #[test]
+    fn a_follower_waits_for_the_new_land_before_it_is_put_down() {
+        let mut w = world();
+        let follower = w.new_standin(true).expect("made");
+        w.settle_standin(follower, None);
+        w.teleporting = true;
+        w.update_standins(0.02);
+        w.update_standins(0.02);
+        let there = w.main_region.expect("region") + 1;
+        w.ensure_region(there, (256, 256));
+        w.main_region = Some(there);
+        w.agent = AgentState::standing_at(Vec3::new(40.0, 40.0, 25.0), 0.0);
+        w.teleporting = false;
+        w.update_standins(0.02);
+        assert!(w.unsettled_standins().is_empty(), "just arrived");
+        for _ in 0..40 {
+            w.update_standins(0.1);
+        }
+        assert!(w.unsettled_standins().is_empty(), "the land has not come: its height is a 0");
+        let region = w.regions.get_mut(&there).expect("region");
+        region.heightmap.patch_received.fill(true);
+        let position = w.agent.position;
+        assert!(w.terrain_known(position));
+        assert_eq!(w.unsettled_standins().len(), 1, "now it can stand on it");
+        w.settle_standin(follower, Some(25.0));
+        assert!(w.unsettled_standins().is_empty());
     }
 
     #[test]

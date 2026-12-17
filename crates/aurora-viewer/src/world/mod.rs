@@ -2328,6 +2328,20 @@ impl World {
         None
     }
 
+    /// Whether the land under `p` has been received (else its height is 0).
+    pub fn terrain_known(&self, p: Vec3) -> bool {
+        for r in self.regions.values() {
+            let Some(off) = self.region_offset(r.handle) else { continue };
+            let (lx, ly) = (p.x - off.x, p.y - off.y);
+            let h = &r.heightmap;
+            if lx >= 0.0 && ly >= 0.0 && lx < h.size_x as f32 && ly < h.size_y as f32 {
+                let patch = (ly as u32 / 16) * h.patches_x + lx as u32 / 16;
+                return h.patch_received.get(patch as usize).copied().unwrap_or(false);
+            }
+        }
+        false
+    }
+
     /// Lowest height the centre of an avatar can be drawn at, `local` being
     /// its position in its region: LLViewerObject::interpolateLinearMotion
     /// keeps an extrapolated avatar half its height above the land.

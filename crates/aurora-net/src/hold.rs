@@ -21,6 +21,13 @@ pub fn allowed_while_held(cmd: &NetCommand) -> bool {
         C::Login { .. }
             | C::Logout
             | C::ArrivalGivenUp
+            // a teleport moves our own idle avatar; the stand-in is let go on
+            // arrival
+            | C::TeleportTo { .. }
+            | C::TeleportHome
+            | C::TeleportLandmark(_)
+            | C::TeleportToRegion { .. }
+            | C::TeleportCancel
             // resends the frozen controls
             | C::ForceAgentUpdate
             | C::RequestObjects { .. }
@@ -153,7 +160,7 @@ mod tests {
     #[test]
     fn open_gate_passes_everything() {
         let gate = Gate::default();
-        assert!(gate.pass(&NetCommand::TeleportHome));
+        assert!(gate.pass(&NetCommand::CancelRegionRestart));
         assert!(gate.take_dropped().is_empty());
     }
 
@@ -162,13 +169,22 @@ mod tests {
         let gate = Gate::default();
         assert!(gate.hold());
         assert!(!gate.hold(), "held already");
-        assert!(!gate.pass(&NetCommand::TeleportHome));
-        assert!(!gate.pass(&NetCommand::TeleportHome));
+        assert!(!gate.pass(&NetCommand::CancelRegionRestart));
+        assert!(!gate.pass(&NetCommand::CancelRegionRestart));
         assert!(gate.pass(&NetCommand::RequestGroups));
-        assert_eq!(gate.take_dropped(), vec!["TeleportHome".to_owned()]);
+        assert_eq!(gate.take_dropped(), vec!["CancelRegionRestart".to_owned()]);
         assert!(gate.take_dropped().is_empty());
         gate.release();
+        assert!(gate.pass(&NetCommand::CancelRegionRestart));
+    }
+
+    #[test]
+    fn a_teleport_passes_a_held_gate() {
+        let gate = Gate::default();
+        gate.hold();
         assert!(gate.pass(&NetCommand::TeleportHome));
+        assert!(gate.pass(&NetCommand::TeleportCancel));
+        assert!(gate.take_dropped().is_empty());
     }
 
     #[test]
