@@ -237,6 +237,9 @@ pub fn reference_environment() -> (SkyFrame, WaterFrame) {
     let sun = glam::Vec3::new(0.75, -0.433, 0.5);
     let sky = SkyFrame {
         probe_ambiance: 1.0,
+        // a sky with a probe ambiance is not a classic one: left true, the
+        // renderer lit it the classic way and the gains did nothing
+        can_auto_adjust: false,
         ..SkyFrame::with_sun(sun)
     };
     (sky, WaterFrame::default())
@@ -292,6 +295,14 @@ mod tests {
         apply(&mut s, "Harder sun");
         assert_eq!((s.sun_gain, s.reference_sky), (1.5, true));
         assert!(!reference_on(&s));
+    }
+
+    #[test]
+    fn the_reference_sky_is_lit_the_modern_way() {
+        // the gains act on a tone mapped sky only; a classic one ignores them
+        let (sky, water) = reference_environment();
+        let env = crate::world::env::Environment::from_eep(&sky, &water, glam::Vec2::ZERO, 128.0);
+        assert!(!env.sky.classic && !env.sky.no_post);
     }
 
     #[test]
