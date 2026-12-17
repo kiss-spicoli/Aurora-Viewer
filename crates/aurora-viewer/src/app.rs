@@ -3027,6 +3027,23 @@ impl App {
                     }
                     Err(e) => control.answer(&format!("error set {path}: {e}")),
                 },
+                Command::Sky(field, value) => {
+                    // Personal Lighting's own steps: the shown sky becomes a
+                    // fixed local one, then one control changes it
+                    if self.world.eep.personal_sky().is_none() {
+                        self.world.eep.capture_personal();
+                    }
+                    let mut refused = None;
+                    let changed = self.world.eep.edit_personal(|sky| {
+                        refused = crate::demo_control::set_sky(sky, &field, &value).err();
+                        refused.is_none()
+                    });
+                    match (changed, refused) {
+                        (true, _) => control.answer(&format!("ok sky {field}")),
+                        (false, Some(e)) => control.answer(&format!("error sky {field}: {e}")),
+                        (false, None) => control.answer(&format!("error sky {field}: no sky to edit")),
+                    }
+                }
                 Command::Capture(file) => {
                     if let Some((files, _)) = &mut self.capture {
                         control.answer(&format!("ok capture {}", file.display()));
