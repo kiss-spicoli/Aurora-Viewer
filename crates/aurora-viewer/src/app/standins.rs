@@ -39,6 +39,7 @@ enum MenuAction {
     Adopt,
     Rename,
     Duplicate,
+    Dress,
     Release,
     Hide(bool),
     Follow(bool),
@@ -404,6 +405,10 @@ impl App {
                 let name = self.world.standin_name(new).unwrap_or_default();
                 self.standin_say(aurora_i18n::tr!("standin-duplicated", name = name.as_str()));
             }),
+            MenuAction::Dress => self.world.dress_standin_as_me(number).map(|()| {
+                let name = self.world.standin_name(number).unwrap_or_default();
+                self.standin_say(aurora_i18n::tr!("standin-dressed", name = name.as_str()));
+            }),
             MenuAction::Release => {
                 self.release_standin();
                 Ok(())
@@ -464,6 +469,9 @@ impl App {
             }
             if menu::item(ui, p, "copy-filled", aurora_i18n::tr!("standin-menu-duplicate")) {
                 chosen = Some(MenuAction::Duplicate);
+            }
+            if menu::item(ui, p, "shirt-filled", aurora_i18n::tr!("standin-menu-dress")) {
+                chosen = Some(MenuAction::Dress);
             }
             if menu::item_if(ui, p, "logout", aurora_i18n::tr!("standin-menu-release"), adopted) {
                 chosen = Some(MenuAction::Release);

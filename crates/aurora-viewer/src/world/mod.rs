@@ -3303,6 +3303,9 @@ impl World {
         if let Some(values) = self.mannequin_params(avatar) {
             return Some(values);
         }
+        if let Some(values) = self.standin_params(avatar) {
+            return Some(values);
+        }
         let avatar = &self.appearance_of(avatar);
         if *avatar == self.agent_id
             && let Some(values) = &self.shape_preview
@@ -3373,6 +3376,9 @@ impl World {
 
     /// Hover height of an avatar's last appearance (m).
     pub fn appearance_hover(&self, avatar: &Uuid) -> f32 {
+        if let Some(hover) = self.standin_hover(avatar) {
+            return hover;
+        }
         let avatar = &self.appearance_of(avatar);
         if *avatar == self.agent_id {
             return if self.hover_height_available() {
@@ -3622,6 +3628,9 @@ impl World {
         if let Some(generation) = self.mannequin_generation(avatar) {
             return generation;
         }
+        if let Some(generation) = self.standin_generation(avatar) {
+            return generation + self.bake_refreshes.get(avatar).copied().unwrap_or(0);
+        }
         let avatar = &self.appearance_of(avatar);
         self.shown_appearance(avatar).map(|(_, g)| *g).unwrap_or(0)
             + self.bake_refreshes.get(avatar).copied().unwrap_or(0)
@@ -3673,6 +3682,9 @@ impl World {
     /// Baked texture id for an avatar (by object index) and TE slot.
     pub fn bake_texture(&self, avatar_idx: usize, te_index: usize) -> Option<Uuid> {
         let o = self.objects.get(avatar_idx)?;
+        if let Some(bake) = self.standin_bake(&o.full_id, te_index) {
+            return bake;
+        }
         if self.is_local_copy(&o.full_id) {
             return self.bake_texture(self.objects.index_of_uuid(&self.agent_id)?, te_index);
         }
@@ -3688,6 +3700,9 @@ impl World {
     /// as last sent, else the server's.
     pub fn worn_bake_texture(&self, avatar_idx: usize, te_index: usize) -> Option<Uuid> {
         let o = self.objects.get(avatar_idx)?;
+        if let Some(bake) = self.standin_bake(&o.full_id, te_index) {
+            return bake;
+        }
         if self.is_mirror(&o.full_id) {
             return self.worn_bake_texture(self.objects.index_of_uuid(&self.agent_id)?, te_index);
         }
@@ -3701,6 +3716,9 @@ impl World {
 
     pub fn server_bake_texture(&self, avatar_idx: usize, te_index: usize) -> Option<Uuid> {
         let o = self.objects.get(avatar_idx)?;
+        if let Some(bake) = self.standin_bake(&o.full_id, te_index) {
+            return bake;
+        }
         if self.is_local_copy(&o.full_id) {
             return self.server_bake_texture(self.objects.index_of_uuid(&self.agent_id)?, te_index);
         }

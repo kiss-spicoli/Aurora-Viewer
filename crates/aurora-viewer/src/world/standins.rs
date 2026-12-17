@@ -17,13 +17,13 @@
 //! (`store.rs`) and found again in their region. One adopted at most; up to
 //! [`MAX_STANDINS`].
 
-use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::time::Instant;
 
 use glam::{Quat, Vec3};
 use uuid::Uuid;
 
+use super::mirror::AvatarParts;
 use super::objects::{ObjKey, PREVIEW_REGION};
 use super::{PlayingAnimation, RegionHandle, World};
 use crate::agent::{AgentState, MoveInput};
@@ -32,14 +32,14 @@ use crate::own_motion::{ANIM_FLY, ANIM_HOVER, ANIM_RUN, ANIM_STAND, ANIM_WALK};
 pub mod store;
 use store::{Saved, SavedStandIn};
 
-/// Our outfit has to stay the same this long before stand-ins are redressed (s).
-const OUTFIT_SETTLE: f32 = 0.5;
 /// Seconds a follower waits after arriving before it is put on the floor.
 const ARRIVAL_WAIT: f32 = 3.0;
 /// Seconds after that in which a floor that loaded late can still lift it,
 /// and how often it looks.
 const RECHECK_FOR: f32 = 30.0;
 const RECHECK_EVERY: f32 = 1.0;
+/// Texture slots whose bake is kept (the avatar's face list is shorter).
+const BAKE_SLOTS: usize = 64;
 
 pub const MAX_STANDINS: usize = 40;
 /// A duplicate is not put within this of another stand-in (m).
@@ -53,6 +53,20 @@ pub const STAND: f32 = 0.84;
 /// A name is one word of at most this many characters.
 const MAX_NAME: usize = 32;
 
+/// What a stand-in wears, as it was taken: its own, whatever we put on after.
+/// Its appearance is read from here, not from ours.
+#[derive(Debug)]
+pub struct Outfit {
+    parts: AvatarParts,
+    /// AvatarAppearance values (the shape).
+    params: Vec<u8>,
+    hover: f32,
+    /// The bake of each texture slot.
+    bakes: Vec<Option<Uuid>>,
+    /// Moves when it is dressed again, for the scene to build it again.
+    generation: u64,
+}
+
 #[derive(Debug)]
 pub struct StandIn {
     pub number: u32,
@@ -64,6 +78,8 @@ pub struct StandIn {
     agent: AgentState,
     /// The region its place is in.
     region: RegionHandle,
+    /// What it wears; taken from the avatar it was made from.
+    outfit: Option<Arc<Outfit>>,
     /// Just made or brought along: not yet put down on what is under it.
     unsettled: bool,
     /// Brought along to another region: seconds to wait, and for the land
@@ -105,10 +121,6 @@ pub struct StandIns {
     /// Followers brought along and not reported yet.
     came: Vec<u32>,
     arrival: Option<Arrival>,
-    /// What we wear, how long it has not changed, and what stand-ins wear.
-    seen: u64,
-    seen_for: f32,
-    dressed: u64,
 }
 
 /// What an arrival in a region found.
@@ -383,7 +395,79 @@ impl World {
         !self.teleporting && self.movement_complete && self.main_region.is_some() && self.objects.index_of_uuid(&self.agent_id).is_some()
     }
 
-    /// A new stand-in in front of whoever is driven, dressed as we are now.
+    /// What a new stand-in wears: what the adopted stand-in wears, else what
+    /// we wear now.
+    fn outfit_to_copy(&self) -> Option<Arc<Outfit>> {
+        let adopted = self.standins.adopted.and_then(|n| self.standins.position_of(n));
+        match adopted {
+            Some(index) => self.standins.list[index].outfit.clone(),
+            None => self.capture_outfit(0),
+        }
+    }
+
+    /// What we wear now, as a stand-in keeps it (what is worn and drawn, not
+    /// a draft in an editor).
+    fn capture_outfit(&self, generation: u64) -> Option<Arc<Outfit>> {
+        let parts = self.capture_own_avatar(false)?;
+        let me = self.agent_id;
+        let own = self.objects.index_of_uuid(&me)?;
+        let params = self
+            .shape_tweens
+            .shown(&me)
+            .map(<[u8]>::to_vec)
+            .or_else(|| self.shown_appearance(&me).map(|(a, _)| a.visual_params.clone()))
+            .unwrap_or_default();
+        let bakes = (0..BAKE_SLOTS).map(|slot| self.worn_bake_texture(own, slot)).collect();
+        Some(Arc::new(Outfit {
+            parts,
+            params,
+            hover: self.appearance_hover(&me),
+            bakes,
+            generation,
+        }))
+    }
+
+    /// Dress it as we are now (what the right-click menu's "Dress as me"
+    /// does).
+    pub fn dress_standin_as_me(&mut self, number: u32) -> Result<(), Refusal> {
+        let index = self.standins.position_of(number).ok_or(Refusal::NoSuchStandIn)?;
+        let generation = self.standins.list[index].outfit.as_ref().map_or(1, |o| o.generation + 1);
+        let outfit = self.capture_outfit(generation).ok_or(Refusal::NotReady)?;
+        self.standins.list[index].outfit = Some(outfit);
+        // drawn again, dressed anew
+        if self.standins.list[index].drawn {
+            self.undraw_standin(index);
+            if !self.draw_standin(index) {
+                return Err(Refusal::NotHere);
+            }
+            self.place_standin(index);
+        }
+        Ok(())
+    }
+
+    /// The shape of a stand-in, from what it was dressed in.
+    pub(super) fn standin_params(&self, id: &Uuid) -> Option<&[u8]> {
+        let outfit = self.standins.by_id(id)?.outfit.as_ref()?;
+        Some(outfit.params.as_slice()).filter(|p| !p.is_empty())
+    }
+
+    pub(super) fn standin_hover(&self, id: &Uuid) -> Option<f32> {
+        Some(self.standins.by_id(id)?.outfit.as_ref()?.hover)
+    }
+
+    /// The bake in a texture slot of a stand-in that has an outfit: Some of
+    /// the answer, which may be none.
+    pub(super) fn standin_bake(&self, id: &Uuid, slot: usize) -> Option<Option<Uuid>> {
+        let outfit = self.standins.by_id(id)?.outfit.as_ref()?;
+        Some(outfit.bakes.get(slot).copied().flatten())
+    }
+
+    pub(super) fn standin_generation(&self, id: &Uuid) -> Option<u64> {
+        Some(self.standins.by_id(id)?.outfit.as_ref()?.generation)
+    }
+
+    /// A new stand-in in front of whoever is driven, dressed as whoever is
+    /// driven is.
     pub fn new_standin(&mut self, follows_teleport: bool) -> Result<u32, Refusal> {
         if !self.arrived() {
             return Err(Refusal::NotReady);
@@ -394,7 +478,8 @@ impl World {
         let at = Vec3::new(2.0 + (slot / 5) as f32 * 1.2, ((slot % 5) as f32 - 2.0) * 1.0, 0.0);
         let position = self.agent.position + facing * at;
         let yaw = self.agent.yaw + std::f32::consts::PI;
-        self.insert_standin(slot, AgentState::standing_at(position, yaw), follows_teleport, false)
+        let outfit = self.outfit_to_copy();
+        self.insert_standin(slot, AgentState::standing_at(position, yaw), follows_teleport, false, outfit)
     }
 
     /// Another beside `number`, facing the same way, flying if it flies and
@@ -417,7 +502,8 @@ impl World {
         let slot = self.free_slot()?;
         let mut copy = AgentState::standing_at(position, yaw);
         copy.flying = flying;
-        let new = self.insert_standin(slot, copy, follows, false)?;
+        let outfit = self.standins.list[index].outfit.clone();
+        let new = self.insert_standin(slot, copy, follows, false, outfit)?;
         if let Some(name) = name {
             // "Rose-2", "Rose-3"…, cut so that the whole stays a name
             let stem: String = name.chars().take(MAX_NAME - 4).collect();
@@ -457,7 +543,14 @@ impl World {
             .ok_or(Refusal::Full)
     }
 
-    fn insert_standin(&mut self, slot: u32, agent: AgentState, follows_teleport: bool, hidden: bool) -> Result<u32, Refusal> {
+    fn insert_standin(
+        &mut self,
+        slot: u32,
+        agent: AgentState,
+        follows_teleport: bool,
+        hidden: bool,
+        outfit: Option<Arc<Outfit>>,
+    ) -> Result<u32, Refusal> {
         let Some(region) = self.main_region else {
             return Err(Refusal::NotReady);
         };
@@ -470,6 +563,7 @@ impl World {
             follows_teleport,
             agent,
             region,
+            outfit,
             unsettled: true,
             arrival_wait: None,
             recheck: None,
@@ -491,9 +585,19 @@ impl World {
     }
 
     fn draw_standin(&mut self, index: usize) -> bool {
+        if self.standins.list[index].outfit.is_none() {
+            // one kept from an earlier login, or made before we were drawn
+            self.standins.list[index].outfit = self.capture_outfit(0);
+        }
         let s = &self.standins.list[index];
         let (id, first, position, rotation) = (s.id, FIRST_LOCAL + s.slot * LOCALS_EACH, s.agent.position, s.agent.body_rotation());
-        let drawn = self.copy_own_avatar(id, first, position, rotation, false).is_some();
+        let drawn = match s.outfit.clone() {
+            Some(outfit) => {
+                self.place_avatar(&outfit.parts, id, first, position, rotation);
+                true
+            }
+            None => false,
+        };
         let sim = self.regions.get(&self.standins.list[index].region).map(|r| r.name.clone());
         let s = &mut self.standins.list[index];
         s.drawn = drawn;
@@ -659,6 +763,7 @@ impl World {
                 follows_teleport: kept.follows,
                 agent,
                 region: kept.region,
+                outfit: None,
                 unsettled: false,
                 arrival_wait: None,
                 recheck: None,
@@ -742,47 +847,6 @@ impl World {
         Uuid::from_u128(self.agent_id.as_u128() ^ 0x7374_616e_6469_6e00_0000_0000_0000_0000 ^ u128::from(number))
     }
 
-    /// What we wear, as a copy of us would take it.
-    fn outfit_signature(&self) -> u64 {
-        let Some(own) = self.objects.index_of_uuid(&self.agent_id) else {
-            return 0;
-        };
-        let mut worn: Vec<(Uuid, usize)> = self
-            .objects
-            .subtree(own)
-            .into_iter()
-            .skip(1)
-            .filter_map(|i| self.objects.get(i))
-            .filter(|o| !super::avatar_cache::is_copy(o.key) && !(31..=38).contains(&o.attachment_point()))
-            .map(|o| {
-                let material = self.gltf_overrides.get(&o.key).map_or(0, |m| Arc::as_ptr(m).cast::<u8>() as usize);
-                (o.full_id, material)
-            })
-            .collect();
-        worn.sort_unstable();
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        worn.hash(&mut hasher);
-        hasher.finish()
-    }
-
-    /// Once a change of outfit has settled, take the stand-ins off the screen:
-    /// they are drawn again, dressed anew, in the same update.
-    fn redress_standins(&mut self, dt: f32) {
-        let worn = self.outfit_signature();
-        if worn != self.standins.seen {
-            self.standins.seen = worn;
-            self.standins.seen_for = 0.0;
-            return;
-        }
-        self.standins.seen_for += dt;
-        if self.standins.seen_for >= OUTFIT_SETTLE && self.standins.dressed != worn {
-            self.standins.dressed = worn;
-            for index in 0..self.standins.list.len() {
-                self.undraw_standin(index);
-            }
-        }
-    }
-
     fn report_arrival(&mut self) {
         let main = self.main_region;
         if !self.standins.in_transit && self.standins.reported == main {
@@ -830,9 +894,6 @@ impl World {
                 self.standins.resume = Some(number);
             }
             return Some(Change::Released(number));
-        }
-        if arrived {
-            self.redress_standins(dt);
         }
         let ours = self.own_agent().position;
         for s in &mut self.standins.list {
@@ -1050,6 +1111,7 @@ mod tests {
                 follows_teleport: false,
                 agent: AgentState::default(),
                 region,
+                outfit: None,
                 unsettled: false,
                 arrival_wait: None,
                 recheck: None,
@@ -1248,30 +1310,83 @@ mod tests {
         assert_eq!(w.new_standin(false), Ok(other + 1), "numbers go on");
     }
 
+    fn worn_by(w: &World, number: u32) -> usize {
+        let id = w.standin_id(number).expect("listed");
+        let idx = w.objects.index_of_uuid(&id).expect("drawn");
+        w.objects.children_of(&w.objects.get(idx).expect("object").key).len()
+    }
+
+    fn appearance(values: Vec<u8>) -> (aurora_net::AvatarAppearance, u64) {
+        (
+            aurora_net::AvatarAppearance {
+                avatar_id: Uuid::nil(),
+                texture_entry: None,
+                visual_params: values,
+                cof_version: 1,
+                appearance_version: 1,
+                hover_height: 0.0,
+                attachments: Vec::new(),
+            },
+            1,
+        )
+    }
+
     #[test]
-    fn a_change_of_outfit_and_material_overrides_reach_standins() {
+    fn each_standin_keeps_what_it_was_dressed_in() {
         let mut w = world();
-        let n = w.new_standin(false).expect("made");
+        let me = w.agent_id;
+        w.appearances.insert(me, appearance(vec![1, 2, 3]));
         let region = w.main_region.expect("region");
-        let own = w.objects.index_of_uuid(&w.agent_id).expect("us");
+        let own = w.objects.index_of_uuid(&me).expect("us");
         let hat = w.objects.index_of_uuid(&Uuid::from_u128(u128::from(HAT))).expect("hat");
         let hat_key = w.objects.get(hat).expect("hat").key;
         w.gltf_overrides.insert(hat_key, Arc::from(Vec::new()));
-        let mut glove = super::super::mirror::copy_of(w.objects.get(hat).expect("hat"), Uuid::from_u128(70_002), 70_002, 0);
+        let first = w.new_standin(false).expect("made");
+        assert_eq!(worn_by(&w, first), 1, "the hat");
+        assert!(w.gltf_overrides.keys().any(|k| k.region == PREVIEW_REGION), "override copied");
+        // we put on a glove and change our shape
+        let mut glove = super::super::mirror::copy_of(
+            w.objects.get(hat).expect("hat"),
+            // (an id like a real one: small ones can meet under the xor)
+            Uuid::from_u128(0x9E37_79B9_7F4A_7C15_F39C_C060_5CED_C834),
+            70_002,
+            0,
+        );
         glove.parent_id = w.objects.get(own).expect("us").key.local_id;
         glove.state = 3 << 4;
         w.apply(aurora_net::NetEvent::ObjectUpdates {
             handle: region,
             objects: vec![glove],
         });
-        for _ in 0..5 {
+        w.appearances.insert(me, appearance(vec![9, 9]));
+        for _ in 0..10 {
             w.update_standins(0.2);
         }
-        let id = w.standin_id(n).expect("listed");
-        let idx = w.objects.index_of_uuid(&id).expect("drawn");
-        let children = w.objects.children_of(&w.objects.get(idx).expect("object").key).to_vec();
-        assert_eq!(children.len(), 2, "hat and glove");
-        assert!(w.gltf_overrides.keys().any(|k| k.region == PREVIEW_REGION), "override copied");
+        let id = w.standin_id(first).expect("listed");
+        assert_eq!(worn_by(&w, first), 1, "the prior one keeps its outfit");
+        assert_eq!(w.visual_params(&id), Some(&[1u8, 2, 3][..]), "and its shape");
+        // a new one is dressed as we are now
+        let second = w.new_standin(false).expect("made");
+        assert_eq!(worn_by(&w, second), 2, "hat and glove");
+        let other = w.standin_id(second).expect("listed");
+        assert_eq!(w.visual_params(&other), Some(&[9u8, 9][..]));
+        assert_eq!(w.visual_params(&id), Some(&[1u8, 2, 3][..]), "still");
+        // new while one is adopted: dressed as it is, not as we are
+        w.adopt_standin(first).expect("adopted");
+        let third = w.new_standin(false).expect("made");
+        assert_eq!(worn_by(&w, third), 1);
+        assert_eq!(w.visual_params(&w.standin_id(third).expect("listed")), Some(&[1u8, 2, 3][..]));
+        w.release_standin();
+        // a duplicate is dressed as its source
+        let copy = w.duplicate_standin(first).expect("duplicated");
+        assert_eq!(worn_by(&w, copy), 1);
+        let copy_second = w.duplicate_standin(second).expect("duplicated");
+        assert_eq!(worn_by(&w, copy_second), 2);
+        // "dress as me" brings one up to date
+        w.dress_standin_as_me(first).expect("dressed");
+        assert_eq!(worn_by(&w, first), 2);
+        assert_eq!(w.visual_params(&id), Some(&[9u8, 9][..]));
+        assert_eq!(worn_by(&w, third), 1, "the others are left");
     }
 
     #[test]
