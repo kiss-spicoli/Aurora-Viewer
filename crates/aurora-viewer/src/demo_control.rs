@@ -21,8 +21,18 @@ pub const SETTLE_FRAMES: u64 = 30;
 #[derive(Debug, PartialEq)]
 pub enum Command {
     Set(String, serde_json::Value),
+    Look(LookVerb),
     Capture(PathBuf),
     Quit,
+}
+
+/// What a `look` line asks of the looks (`looks/mod.rs`).
+#[derive(Debug, PartialEq)]
+pub enum LookVerb {
+    /// The Reference look on or off (`set_reference`).
+    Reference(bool),
+    /// A saved look, by name (`apply`).
+    Apply(String),
 }
 
 pub struct Control {
@@ -81,6 +91,12 @@ fn parse(line: &str) -> Result<Command, String> {
             let value = serde_json::from_str(value.trim()).map_err(|e| e.to_string())?;
             Ok(Command::Set(path.to_owned(), value))
         }
+        "look" => match rest.split_once(' ').map_or((rest, ""), |(v, n)| (v, n.trim())) {
+            ("reference", "on") => Ok(Command::Look(LookVerb::Reference(true))),
+            ("reference", "off") => Ok(Command::Look(LookVerb::Reference(false))),
+            ("apply", name) if !name.is_empty() => Ok(Command::Look(LookVerb::Apply(name.to_owned()))),
+            _ => Err("look reference on|off, look apply <name>".to_owned()),
+        },
         "capture" if !rest.is_empty() => Ok(Command::Capture(rest.into())),
         "quit" => Ok(Command::Quit),
         _ => Err("unknown command".to_owned()),
@@ -109,6 +125,12 @@ mod tests {
         assert_eq!(parse("set camera.fov 1.2"), Ok(Command::Set("camera.fov".into(), 1.2.into())));
         assert_eq!(parse("capture c:/a b.png"), Ok(Command::Capture("c:/a b.png".into())));
         assert_eq!(parse("quit"), Ok(Command::Quit));
+        assert_eq!(parse("look reference on"), Ok(Command::Look(LookVerb::Reference(true))));
+        assert_eq!(parse("look reference off"), Ok(Command::Look(LookVerb::Reference(false))));
+        assert_eq!(parse("look apply Harder sun"), Ok(Command::Look(LookVerb::Apply("Harder sun".into()))));
+        assert!(parse("look apply").is_err());
+        assert!(parse("look reference").is_err());
+        assert!(parse("look bogus").is_err());
         assert!(parse("set camera.fov").is_err());
         assert!(parse("capture").is_err());
         assert!(parse("jump").is_err());

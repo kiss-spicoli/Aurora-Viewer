@@ -2987,6 +2987,26 @@ impl App {
                     }
                     Err(e) => control.answer(&format!("error set {path}: {e}")),
                 },
+                Command::Look(verb) => {
+                    use crate::demo_control::LookVerb;
+                    let known = match &verb {
+                        LookVerb::Reference(on) => {
+                            crate::looks::set_reference(&mut self.settings, *on);
+                            true
+                        }
+                        LookVerb::Apply(name) if self.settings.looks.contains_key(name) => {
+                            crate::looks::apply(&mut self.settings, name);
+                            true
+                        }
+                        LookVerb::Apply(_) => false,
+                    };
+                    if known {
+                        self.snapshots.settings_changed = true;
+                        control.answer(&format!("ok look {verb:?}"));
+                    } else {
+                        control.answer(&format!("error look {verb:?}: no such look"));
+                    }
+                }
                 Command::Capture(file) => {
                     if let Some((files, _)) = &mut self.capture {
                         control.answer(&format!("ok capture {}", file.display()));

@@ -5910,8 +5910,11 @@ both open states and the selection count. Capture at frame 620.
   `set <dotted.path> <json>` changes a setting by its `settings.json` path
   (`set draw_distance 96`), cleaned as a loaded file is; `capture <file.png>`
   takes a picture 30 frames later; `quit` closes the viewer. Nothing is
-  written to `settings.json` while it is on. Only settings: the sky and water
-  still come from `AURORA_DEMO_SKY` and `AURORA_DEMO_WATER_EEP`.
+  written to `settings.json` while it is on. `look reference on|off` switches
+  the Reference look, `look apply <name>` loads a saved look (the demo's
+  settings are not saved, so a look is one the run has no way to save yet).
+  The sky and water still come from `AURORA_DEMO_SKY` and
+  `AURORA_DEMO_WATER_EEP`.
 - **`AURORA_DEMO_SKY_FLAGS=<flags>|none`**: the settings flags of the EEP
   day `AURORA_DEMO_SKY` gives the region (0 by default): 1 no copy, 2 no
   modify, 4 no transfer, 8 no save, added up; `none` leaves the `flags` key
