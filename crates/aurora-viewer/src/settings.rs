@@ -1865,6 +1865,19 @@ pub struct Settings {
     /// written in their place.
     #[serde(skip)]
     pub photo_held: Option<crate::snapshot::quality::Held>,
+    /// Sunlight on surfaces, times this (looks; 1: the sky's own).
+    pub sun_gain: f32,
+    /// Ambient light on surfaces (sky and reflection probes), times this
+    /// (looks; 1: the sky's own).
+    pub ambient_gain: f32,
+    /// The reference look's sky and water are drawn instead of the
+    /// environment's (looks.rs).
+    pub reference_sky: bool,
+    /// The looks the user saved, by name.
+    pub looks: std::collections::BTreeMap<String, crate::looks::SavedLook>,
+    /// The user's look while the reference look is on; never saved.
+    #[serde(skip)]
+    pub look_held: Option<Box<serde_json::Map<String, serde_json::Value>>>,
     /// About Land as Firestorm's nine tabs (`ui/land`) instead of the
     /// overview and the settings grouped by intent (`ui/land/aurora`).
     pub classic_about_land: bool,
@@ -3286,6 +3299,11 @@ impl Default for Settings {
             world_map_style: WorldMapStyle::Aurora,
             photo_window: PhotoWindowStyle::Aurora,
             photo_held: None,
+            sun_gain: 1.0,
+            ambient_gain: 1.0,
+            reference_sky: false,
+            looks: Default::default(),
+            look_held: None,
             classic_about_land: false,
             classic_search: false,
             classic_region_estate: false,
@@ -4641,6 +4659,9 @@ impl Settings {
     /// the photo quality raises them, no user name unless remembered.
     pub(crate) fn to_saved(&self) -> Settings {
         let mut copy = self.clone();
+        // the reference look on: what is written is the user's own look,
+        // put back after the holds below (they were taken over the reference)
+        let look_held = copy.look_held.take();
         copy.remember_hover_account();
         copy.shared_autoresponse();
         copy.remember_chat_log_account();
@@ -4657,6 +4678,9 @@ impl Settings {
         // own values the hold leaves alone)
         if let Some(hold) = copy.autotune_hold.take() {
             hold.restore(&mut copy);
+        }
+        if let Some(mine) = look_held {
+            crate::looks::write(&mut copy, &mine);
         }
         if !copy.remember_username {
             copy.username.clear();

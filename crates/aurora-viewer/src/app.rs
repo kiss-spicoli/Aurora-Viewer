@@ -2319,7 +2319,15 @@ impl App {
             Err(e) => log::warn!("logo decode failed: {e}"),
         });
 
-        let panels = Panels::from_settings(&settings);
+        let mut panels = Panels::from_settings(&settings);
+        // AURORA_DEMO_LOOKS=open|reference: the Looks window open, with the
+        // reference look on for the second (docs/TESTING.md)
+        if std::env::var("AURORA_DEMO").is_ok_and(|v| v == "1")
+            && let Ok(mode) = std::env::var("AURORA_DEMO_LOOKS")
+        {
+            panels.looks = true;
+            crate::looks::set_reference(&mut settings, mode == "reference");
+        }
         let appearance_ui = ui::appearance::AppearanceUi::restored(settings.appearance_tab);
         let chat_ui = ChatUi::from_settings(&settings);
         let mut scene = Scene::new(cache, lib.clone());
@@ -14165,7 +14173,12 @@ impl App {
         // ---- environment: local preset > parcel > region (or default day),
         // with crossfades; the simulator sun only for regions without EEP
         self.world.eep.set_manual_transition(self.settings.env_manual_transition);
-        let (sky_frame, water_frame) = self.world.environment_frames(&mut self.panels.time_of_day);
+        let (mut sky_frame, mut water_frame) = self.world.environment_frames(&mut self.panels.time_of_day);
+        // the reference look's own sky and water; @setenv holds the
+        // environment the script chose
+        if self.settings.reference_sky && !self.rlva_environment_windows_locked() {
+            (sky_frame, water_frame) = crate::looks::reference_environment();
+        }
         self.world.sky_directions = (sky_frame.sun_direction(), sky_frame.moon_direction());
         self.world.sky_bodies = crate::world::SkyBodies {
             sun: sky_frame.sun_id,
@@ -14197,6 +14210,10 @@ impl App {
                 glam::Vec2::ZERO,
                 64.0,
             );
+        }
+        // the looks' sun gain, on the lit surfaces (not the classic skies)
+        if !env.sky.no_post {
+            env.sun_color *= self.settings.sun_gain.clamp(0.0, *crate::looks::GAIN_RANGE.end());
         }
         if let Some(sun) = self.demo.then(crate::demo::sun_override).flatten() {
             env.sun_dir = sun;
@@ -14608,6 +14625,7 @@ impl App {
             sky_zenith: env.zenith,
             sky_horizon: env.horizon,
             ground_color: env.ground,
+            ambient_gain: self.settings.ambient_gain.clamp(0.0, *crate::looks::GAIN_RANGE.end()),
             fog_color: env.fog_color,
             fog_density: env.fog_density,
             exposure: self.photo_exposure(),
@@ -18738,6 +18756,7 @@ impl App {
             }
             BarAction::SharedEnvironment => self.world.eep.clear_local(),
             BarAction::ResumeClouds => self.snapshots.ui.light.clouds_paused = false,
+            BarAction::Looks => ui::widgets::open_floater(&self.egui_ctx, "aurora_looks", &mut self.panels.looks),
             BarAction::AuroraWeather => {
                 if self.rlva_environment_windows_locked() {
                     self.env_ui.weather_open = false;
@@ -24137,6 +24156,9 @@ impl App {
                         self.env_ui.scan_left = usize::MAX;
                     }
                     self.env_ui.refresh(&ctx, &self.world.inventory);
+                }
+                if ui::looks_window::show(&ctx, &p, &mut self.settings, &mut self.panels.looks_state, &mut self.panels.looks) {
+                    self.folders.settings_changed = true;
                 }
                 let mut open = self.panels.environment;
                 let mut lighting = self.panels.personal_lighting;

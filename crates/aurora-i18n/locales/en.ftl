@@ -17604,3 +17604,22 @@ world-ban-wall-banned = Access denied
 world-ban-wall-group = Group members only
 world-ban-wall-list = Access list only
 world-ban-wall-pass = Pass available
+
+## Looks window
+looks-title = Looks
+looks-menu = Looks…
+looks-reference = Aurora reference look
+looks-reference-hint = Switch off to get your own settings back. Changes made while it is on are dropped unless saved as a look.
+looks-balance = Light balance
+looks-sun-gain = Sunlight gain
+looks-ambient-gain = Ambient gain
+looks-contrast = Lit against shadowed: { $stops } stops
+looks-reset = Reset
+looks-saved = Saved looks
+looks-name-hint = Name of the look
+looks-save = Save
+looks-replace = Replace
+looks-none = No saved looks
+looks-apply = Apply
+looks-delete = Delete
+looks-delete-confirm = Delete it?

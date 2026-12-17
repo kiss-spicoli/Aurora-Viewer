@@ -113,6 +113,7 @@ pub mod loading;
 pub mod login;
 pub mod lookat_targets;
 pub mod looks_editor;
+pub mod looks_window;
 pub mod map_tiles;
 pub mod marketplace;
 pub mod marketplace_listings;
@@ -241,6 +242,9 @@ pub struct Panels {
     pub time_of_day: u8,
     /// The environment selector (Firestorm's quick preferences lists).
     pub environment: bool,
+    /// The Looks window (looks_window.rs).
+    pub looks: bool,
+    pub looks_state: looks_window::State,
     /// "Personal lighting" (LLFloaterEnvironmentAdjust).
     pub personal_lighting: bool,
     pub inventory: bool,
@@ -362,6 +366,8 @@ impl Panels {
             settings: false,
             time_of_day: settings.time_of_day,
             environment: false,
+            looks: false,
+            looks_state: Default::default(),
             personal_lighting: false,
             inventory: settings.show_inventory,
             inventory_dual: settings.inventory.dual_panel,

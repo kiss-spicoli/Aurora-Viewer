@@ -12943,7 +12943,8 @@ impl Backend {
         u.sun_color = f.sun_color.extend(1.0).to_array();
         u.sky_zenith = f.sky_zenith.extend(1.0).to_array();
         u.sky_horizon = f.sky_horizon.extend(1.0).to_array();
-        u.ground_color = f.ground_color.extend(1.0).to_array();
+        // w: the ambient gain (common.wgsl shade_pbr)
+        u.ground_color = f.ground_color.extend(f.ambient_gain).to_array();
         u.fog = f.fog_color.extend(f.fog_density).to_array();
         let n_lights = f.lights.len().min(MAX_LIGHTS);
         u.params = [f.exposure, f.water_height, if f.shadows { 1.0 } else { 0.0 }, n_lights as f32];
