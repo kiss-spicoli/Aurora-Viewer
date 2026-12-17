@@ -17,6 +17,12 @@ use crate::world::standins::{Change, Refusal, STAND};
 /// looks for the next tread.
 const STEP_UP: f32 = 0.5;
 const STRIDE: f32 = 0.3;
+/// The line a walking stand-in feels ahead of it, from its feet up and
+/// forward at this angle (degrees) for the height of its body: the front of
+/// a capsule about this radius (m) wide, which is what a real avatar is.
+const FEEL_ANGLE: f32 = 75.0;
+/// How far to each side the same line is felt from (m).
+const FEEL_SIDE: f32 = 0.3;
 /// Dropped by the hold without a word: the viewer sends these by itself.
 const QUIET: &[&str] = &[
     "AgentControls",
@@ -69,6 +75,8 @@ pub(super) struct StandInSession {
     screen: Vec<(Uuid, (f32, f32))>,
     /// The stand-in last made or named, for a command that names none.
     last: Option<u32>,
+    /// Whether the adopted one is held by something ahead (to say it once).
+    blocked: bool,
     /// Where a double click sent the adopted one, and whether to run.
     goto: Option<(Vec3, bool)>,
     /// The stand-in whose hover height is being set.
@@ -732,6 +740,50 @@ impl App {
     /// where a double click sent it, forward toward there until it arrives
     /// or a movement key is pressed.
     pub(super) fn standin_drive_input(&mut self) -> MoveInput {
+        let input = self.standin_goto_input();
+        self.standin_collide(input)
+    }
+
+    /// What is in the way of a stand-in that walks: it does not go through
+    /// an object. Where a real avatar would step up, it has been raised
+    /// already (`adopted_floor`); what is left ahead stops it. Flying, it
+    /// goes where it likes, and a double click puts it where it is wanted.
+    fn standin_collide(&mut self, mut input: MoveInput) -> MoveInput {
+        let agent = &self.world.agent;
+        let Some(number) = self.world.adopted_standin() else {
+            return input;
+        };
+        let heading = walk_heading(&input, agent.yaw);
+        if agent.flying || heading == Vec3::ZERO {
+            self.standins.blocked = false;
+            return input;
+        }
+        let half = self.world.standin_half(number);
+        // from the feet, or from the tread it has just been raised onto
+        let feet = (agent.position.z - half).max(self.adopted_floor().unwrap_or(f32::MIN));
+        let blocked = feel_rays(agent.position, feet + 0.05, heading, half * 2.0)
+            .into_iter()
+            .any(|(origin, dir, length)| self.scene.preview_blocked(&self.world, origin, dir, length));
+        if blocked != self.standins.blocked {
+            self.standins.blocked = blocked;
+            log::info!(
+                "stand-in {number}: {} (feet {feet:.2}, heading {:.2}, {:.2})",
+                if blocked { "held by an object ahead" } else { "free to walk on" },
+                heading.x,
+                heading.y
+            );
+        }
+        if blocked {
+            input.forward = false;
+            input.back = false;
+            input.strafe_left = false;
+            input.strafe_right = false;
+            self.standins.goto = None;
+        }
+        input
+    }
+
+    fn standin_goto_input(&mut self) -> MoveInput {
         let mut input = self.input;
         let Some((target, run)) = self.standins.goto else {
             return input;
@@ -1187,5 +1239,79 @@ impl App {
             let verdict = if failures == 0 { "PASS" } else { "FAIL" };
             log::info!("demo standins: {verdict} ({failures} failures)");
         }
+    }
+}
+
+/// The way the keys walk it, a unit vector along the ground (zero when no
+/// key walks it): forward and back along its heading, strafing across.
+fn walk_heading(input: &MoveInput, yaw: f32) -> Vec3 {
+    let forward = Vec3::new(yaw.cos(), yaw.sin(), 0.0);
+    let left = Vec3::new(-yaw.sin(), yaw.cos(), 0.0);
+    let ahead = f32::from(i8::from(input.forward) - i8::from(input.back));
+    let aside = f32::from(i8::from(input.strafe_left) - i8::from(input.strafe_right));
+    (forward * ahead + left * aside).normalize_or_zero()
+}
+
+/// The three lines felt ahead of a body standing at `position` (its feet at
+/// `feet`), walking along `heading`: one from its middle and one from each
+/// side, each (origin, unit direction, length), rising at `FEEL_ANGLE` for
+/// the `height` of the body.
+fn feel_rays(position: Vec3, feet: f32, heading: Vec3, height: f32) -> [(Vec3, Vec3, f32); 3] {
+    let angle = FEEL_ANGLE.to_radians();
+    let dir = (heading * angle.cos()).with_z(angle.sin());
+    let across = Vec3::new(-heading.y, heading.x, 0.0) * FEEL_SIDE;
+    let from = position.with_z(feet);
+    [(from, dir, height), (from + across, dir, height), (from - across, dir, height)]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_keys_give_the_way_it_walks() {
+        let w = MoveInput {
+            forward: true,
+            ..Default::default()
+        };
+        // facing +y (yaw 90 degrees): forward is +y
+        let ahead = walk_heading(&w, std::f32::consts::FRAC_PI_2);
+        assert!((ahead - Vec3::Y).length() < 1e-5);
+        let back = MoveInput {
+            back: true,
+            ..Default::default()
+        };
+        assert!((walk_heading(&back, 0.0) + Vec3::X).length() < 1e-5);
+        let both = MoveInput {
+            forward: true,
+            back: true,
+            ..Default::default()
+        };
+        assert_eq!(walk_heading(&both, 0.0), Vec3::ZERO);
+        let left = MoveInput {
+            strafe_left: true,
+            ..Default::default()
+        };
+        assert!((walk_heading(&left, 0.0) - Vec3::Y).length() < 1e-5);
+        assert_eq!(walk_heading(&MoveInput::default(), 0.0), Vec3::ZERO);
+    }
+
+    #[test]
+    fn the_lines_felt_rise_steeply_over_the_whole_body_and_reach_about_a_capsule() {
+        let rays = feel_rays(Vec3::new(10.0, 20.0, 31.0), 30.0, Vec3::X, 1.9);
+        for (origin, dir, length) in rays {
+            assert!((dir.length() - 1.0).abs() < 1e-5, "a unit direction");
+            assert!(dir.x > 0.0 && dir.z > 0.9, "forward and steeply up");
+            assert_eq!(origin.z, 30.0, "from the feet");
+            assert_eq!(length, 1.9);
+            // where it ends: about its height up, and about a capsule ahead
+            let end = origin + dir * length;
+            assert!((end.z - 30.0 - 1.84).abs() < 0.02);
+            assert!((end.x - origin.x - 0.49).abs() < 0.02);
+        }
+        assert!(
+            (rays[1].0.y - 20.3).abs() < 1e-5 && (rays[2].0.y - 19.7).abs() < 1e-5,
+            "one to each side"
+        );
     }
 }
