@@ -10,11 +10,11 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 
 use crate::settings::Settings;
 use crate::ui::environment::{SLIDER_SCALE_GLOW_B, SLIDER_SCALE_GLOW_R, azimuth_elevation, rotation_from};
-use crate::world::eep::SkyFrame;
+use crate::world::eep::{SkyFrame, WaterFrame};
 
 /// Frames between two looks at the file.
 pub const POLL_FRAMES: u64 = 10;
@@ -28,6 +28,7 @@ pub enum Command {
     Set(String, serde_json::Value),
     Look(LookVerb),
     Sky(String, serde_json::Value),
+    Water(String, serde_json::Value),
     Capture(PathBuf),
     Quit,
 }
@@ -114,6 +115,11 @@ fn parse(line: &str) -> Result<Command, String> {
             let value = serde_json::from_str(value.trim()).map_err(|e| e.to_string())?;
             Ok(Command::Sky(field.to_owned(), value))
         }
+        "water" => {
+            let (field, value) = rest.split_once(' ').ok_or("water <field> <json>")?;
+            let value = serde_json::from_str(value.trim()).map_err(|e| e.to_string())?;
+            Ok(Command::Water(field.to_owned(), value))
+        }
         "capture" if !rest.is_empty() => Ok(Command::Capture(rest.into())),
         "quit" => Ok(Command::Quit),
         _ => Err("unknown command".to_owned()),
@@ -140,6 +146,32 @@ fn number(value: &serde_json::Value) -> Result<f32, String> {
 fn colour(value: &serde_json::Value) -> Result<Vec3, String> {
     let list = value.as_array().filter(|a| a.len() == 3).ok_or("[r, g, b] is expected")?;
     Ok(Vec3::new(number(&list[0])?, number(&list[1])?, number(&list[2])?))
+}
+
+fn pair(value: &serde_json::Value) -> Result<Vec2, String> {
+    let list = value.as_array().filter(|a| a.len() == 2).ok_or("[x, y] is expected")?;
+    Ok(Vec2::new(number(&list[0])?, number(&list[1])?))
+}
+
+/// One value of the water set on `water`: the fog colour and density, the
+/// underwater fog modifier, the fresnel scale and offset, the blur
+/// multiplier, the normal scale (`[x, y, z]`) and the two waves' scroll
+/// directions (`[x, y]`). The normal map is an asset and has no control.
+/// The environment cleans the result as it does a region's water.
+pub fn set_water(water: &mut WaterFrame, field: &str, value: &serde_json::Value) -> Result<(), String> {
+    match field {
+        "fog_color" => water.fog_color = colour(value)?,
+        "fog_density" => water.fog_density = number(value)?,
+        "underwater_fog_mod" => water.underwater_fog_mod = number(value)?,
+        "fresnel_scale" => water.fresnel_scale = number(value)?,
+        "fresnel_offset" => water.fresnel_offset = number(value)?,
+        "blur_multiplier" => water.blur_multiplier = number(value)?,
+        "normal_scale" => water.normal_scale = colour(value)?,
+        "wave1" => water.wave1 = pair(value)?,
+        "wave2" => water.wave2 = pair(value)?,
+        _ => return Err(format!("no water control {field}")),
+    }
+    Ok(())
 }
 
 /// One control of the Personal Lighting window set on `sky`, with the
@@ -243,6 +275,25 @@ mod tests {
         set_sky(&mut sky, "glow_size", &1.0.into()).expect("number");
         assert_eq!(sky.glow.x, SLIDER_SCALE_GLOW_R);
         assert_eq!(sky.glow.z, glow.z, "the focus stays");
+    }
+
+    #[test]
+    fn a_water_control_is_set_and_a_wrong_one_changes_nothing() {
+        let mut water = WaterFrame::default();
+        set_water(&mut water, "fresnel_scale", &0.5.into()).expect("number");
+        assert_eq!(water.fresnel_scale, 0.5);
+        set_water(&mut water, "wave1", &serde_json::json!([0, 0])).expect("pair");
+        set_water(&mut water, "wave2", &serde_json::json!([0.5, -1.0])).expect("pair");
+        assert_eq!((water.wave1, water.wave2), (Vec2::ZERO, Vec2::new(0.5, -1.0)));
+        set_water(&mut water, "fog_color", &serde_json::json!([0.1, 0.2, 0.3])).expect("colour");
+        assert_eq!(water.fog_color, Vec3::new(0.1, 0.2, 0.3));
+        let before = water;
+        assert!(set_water(&mut water, "normal_map", &"x".into()).is_err());
+        assert!(set_water(&mut water, "wave1", &serde_json::json!([1])).is_err());
+        assert!(set_water(&mut water, "fog_density", &"high".into()).is_err());
+        assert_eq!(water, before);
+        assert_eq!(parse("water wave1 [0, 0]"), Ok(Command::Water("wave1".into(), serde_json::json!([0, 0]))));
+        assert!(parse("water wave1").is_err());
     }
 
     #[test]
