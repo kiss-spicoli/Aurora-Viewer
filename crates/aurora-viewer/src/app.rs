@@ -4212,6 +4212,7 @@ impl App {
     }
 
     fn back_to_login(&mut self, error: Option<String>) {
+        self.end_standin_session();
         // FSFloaterPoseStand::onClose for the departing account: its AO back on
         // before the settings are saved and the account state replaced
         self.close_pose_stand();
@@ -8315,6 +8316,9 @@ impl App {
         if action == ui::exit::Action::Quit {
             self.hide_windows_for_exit();
         }
+        if action != ui::exit::Action::Cancel {
+            self.end_standin_session();
+        }
         if self.in_world() && !self.demo {
             self.record_inventory_logout();
             self.want_scene_capture = true;
@@ -8326,6 +8330,7 @@ impl App {
 
     /// Log out, save the window, layout, inventory cache and settings, exit.
     fn shutdown(&mut self, event_loop: &ActiveEventLoop) {
+        self.end_standin_session();
         // no frame is drawn from here on (Jobs::run_skipped_at_quit)
         self.scene.jobs.no_more_frames();
         self.hide_windows_for_exit();
@@ -18712,6 +18717,7 @@ impl App {
                 self.flush_build();
             }
             BarAction::Logout => {
+                self.end_standin_session();
                 self.ik_editor.stop_editing();
                 self.want_scene_capture = true;
                 self.release_bridge();

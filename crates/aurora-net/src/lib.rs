@@ -520,6 +520,10 @@ impl NetClient {
     }
 
     pub fn send(&self, cmd: NetCommand) {
+        // a new session starts with nothing held back
+        if matches!(cmd, NetCommand::Login(_)) {
+            self.release_hold();
+        }
         if self.gate.pass(&cmd) {
             let _ = self.cmd_tx.send(cmd);
         }

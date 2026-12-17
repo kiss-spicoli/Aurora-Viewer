@@ -935,6 +935,19 @@ mod tests {
     }
 
     #[test]
+    fn an_adoption_is_not_kept_for_the_next_login() {
+        let mut w = world();
+        let n = w.new_standin(false).expect("made");
+        w.adopt_standin(n).expect("adopted");
+        let kept = w.saved_standins();
+        let mut next = world();
+        next.restore_standins(kept);
+        assert_eq!(next.standin_list().len(), 1);
+        assert_eq!(next.adopted_standin(), None);
+        assert_eq!(next.driven_id(), next.agent_id);
+    }
+
+    #[test]
     fn events_reach_the_logged_in_state_while_another_is_driven() {
         let mut w = world();
         let n = w.new_standin(false).expect("made");

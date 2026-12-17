@@ -585,6 +585,17 @@ impl App {
         self.standin_restore();
     }
 
+    /// A logout, a quit or a lost link: back to the logged-in avatar first,
+    /// so that the leaving itself (the bridge released, waiting rights, the
+    /// place to reconnect to) is its own and nothing of it is held back.
+    pub(super) fn end_standin_session(&mut self) {
+        let adopted = self.world.release_standin().is_some();
+        self.standin_restore();
+        if adopted {
+            self.standin_save();
+        }
+    }
+
     /// The camera and the network given back, once none is adopted.
     fn standin_restore(&mut self) {
         if self.world.adopted_standin().is_some() {

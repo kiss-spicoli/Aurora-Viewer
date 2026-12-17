@@ -25,6 +25,8 @@ pub fn allowed_while_held(cmd: &NetCommand) -> bool {
             | C::ForceAgentUpdate
             | C::RequestObjects { .. }
             | C::RequestNames { .. }
+            // reads another resident's profile, for its picture too
+            | C::RequestProfile(_)
             | C::RequestDisplayNames { .. }
             | C::RequestMuteList { .. }
             | C::RequestGroups
