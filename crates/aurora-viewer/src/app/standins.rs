@@ -738,6 +738,10 @@ impl App {
                 self.standin_say(aurora_i18n::tr!("standin-not-sent", action = name));
             }
         }
+        for (number, position) in self.world.rechecks_due() {
+            let floor = self.standin_floor(position, STAND + 0.5);
+            self.world.recheck_standin(number, floor);
+        }
         self.standin_report_arrival();
         self.standin_demo();
         self.standins.since_save += dt;

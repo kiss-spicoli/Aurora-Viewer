@@ -36,6 +36,10 @@ use store::{Saved, SavedStandIn};
 const OUTFIT_SETTLE: f32 = 0.5;
 /// Seconds a follower waits after arriving before it is put on the floor.
 const ARRIVAL_WAIT: f32 = 3.0;
+/// Seconds after that in which a floor that loaded late can still lift it,
+/// and how often it looks.
+const RECHECK_FOR: f32 = 30.0;
+const RECHECK_EVERY: f32 = 1.0;
 
 pub const MAX_STANDINS: usize = 40;
 /// A duplicate is not put within this of another stand-in (m).
@@ -66,6 +70,10 @@ pub struct StandIn {
     /// under it to arrive, before it is put down (the new region's land and
     /// objects are not there at once, and a height map reads 0 until they are).
     arrival_wait: Option<f32>,
+    /// After a follower is put down: (seconds left, until the next look, the
+    /// height it was brought to). A platform or other floor that loads late
+    /// lifts it to that.
+    recheck: Option<(f32, f32, f32)>,
     /// The user's name for it.
     name: Option<String>,
     hidden: bool,
@@ -314,6 +322,37 @@ impl World {
             .collect()
     }
 
+    /// Followers put down lately that should look again for a floor that
+    /// loaded late: (number, where it was brought to).
+    pub fn rechecks_due(&self) -> Vec<(u32, Vec3)> {
+        self.standins
+            .list
+            .iter()
+            .filter(|s| s.drawn && !s.agent.flying && self.standins.adopted != Some(s.number))
+            .filter(|s| s.recheck.is_some_and(|(_, next, _)| next <= 0.0))
+            .map(|s| (s.number, s.agent.position.with_z(s.recheck.map_or(0.0, |r| r.2))))
+            .collect()
+    }
+
+    /// A later look at the floor: lift it onto `floor` if that is higher
+    /// than it stands. Never lowers it.
+    pub fn recheck_standin(&mut self, number: u32, floor: Option<f32>) {
+        let Some(index) = self.standins.position_of(number) else {
+            return;
+        };
+        let s = &mut self.standins.list[index];
+        if let Some((_, next, _)) = &mut s.recheck {
+            *next = RECHECK_EVERY;
+        }
+        if let Some(floor) = floor
+            && floor + STAND > s.agent.position.z + 0.05
+        {
+            let position = s.agent.position.with_z(floor + STAND);
+            s.agent = AgentState::standing_at(position, s.agent.yaw);
+            self.place_standin(index);
+        }
+    }
+
     /// Stand it on `floor`, unless it flies.
     pub fn settle_standin(&mut self, number: u32, floor: Option<f32>) {
         let Some(index) = self.standins.position_of(number) else {
@@ -321,7 +360,9 @@ impl World {
         };
         let s = &mut self.standins.list[index];
         s.unsettled = false;
-        s.arrival_wait = None;
+        if s.arrival_wait.take().is_some() {
+            s.recheck = Some((RECHECK_FOR, RECHECK_EVERY, s.agent.position.z));
+        }
         if let Some(floor) = floor.filter(|_| !s.agent.flying) {
             let position = s.agent.position.with_z(floor + STAND);
             s.agent = AgentState::standing_at(position, s.agent.yaw);
@@ -431,6 +472,7 @@ impl World {
             region,
             unsettled: true,
             arrival_wait: None,
+            recheck: None,
             name: None,
             hidden,
             drawn: false,
@@ -619,6 +661,7 @@ impl World {
                 region: kept.region,
                 unsettled: false,
                 arrival_wait: None,
+                recheck: None,
                 name: None,
                 hidden: kept.hidden,
                 drawn: false,
@@ -795,6 +838,13 @@ impl World {
         for s in &mut self.standins.list {
             if let Some(left) = &mut s.arrival_wait {
                 *left -= dt;
+            }
+            if let Some((left, next, _)) = &mut s.recheck {
+                *left -= dt;
+                *next -= dt;
+            }
+            if s.recheck.is_some_and(|(left, ..)| left <= 0.0) {
+                s.recheck = None;
             }
         }
         for index in 0..self.standins.list.len() {
@@ -1002,6 +1052,7 @@ mod tests {
                 region,
                 unsettled: false,
                 arrival_wait: None,
+                recheck: None,
                 name: None,
                 hidden: false,
                 drawn: false,
@@ -1273,13 +1324,39 @@ mod tests {
             w.update_standins(0.1);
         }
         assert!(w.unsettled_standins().is_empty(), "the land has not come: its height is a 0");
-        let region = w.regions.get_mut(&there).expect("region");
-        region.heightmap.patch_received.fill(true);
+        // (the test's regions share one place: whichever is found must know it)
+        for region in w.regions.values_mut() {
+            region.heightmap.patch_received.fill(true);
+        }
         let position = w.agent.position;
         assert!(w.terrain_known(position));
         assert_eq!(w.unsettled_standins().len(), 1, "now it can stand on it");
         w.settle_standin(follower, Some(25.0));
         assert!(w.unsettled_standins().is_empty());
+    }
+
+    #[test]
+    fn a_floor_that_loads_late_lifts_a_follower_but_never_lowers_it() {
+        let mut w = world();
+        let n = w.new_standin(true).expect("made");
+        w.standins.list[0].arrival_wait = Some(0.0);
+        w.settle_standin(n, Some(1.0));
+        assert!((at(&w, n).z - (1.0 + STAND)).abs() < 0.01, "on the ground first");
+        assert!(w.rechecks_due().is_empty(), "not at once");
+        w.update_standins(1.1);
+        let due = w.rechecks_due();
+        assert_eq!(due.len(), 1);
+        assert!(due[0].1.z > 20.0, "it looks from where it was brought to");
+        w.recheck_standin(n, Some(24.0));
+        assert!((at(&w, n).z - (24.0 + STAND)).abs() < 0.01, "lifted onto the platform");
+        assert!(w.rechecks_due().is_empty());
+        w.update_standins(1.1);
+        w.recheck_standin(n, Some(2.0));
+        assert!((at(&w, n).z - (24.0 + STAND)).abs() < 0.01, "not lowered");
+        for _ in 0..40 {
+            w.update_standins(1.0);
+        }
+        assert!(w.rechecks_due().is_empty(), "it stops looking");
     }
 
     #[test]
