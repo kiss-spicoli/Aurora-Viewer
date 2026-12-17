@@ -5882,8 +5882,12 @@ both open states and the selection count. Capture at frame 620.
   `cloud_shadow`, `cloud_scale`, `gamma`, `sun_scale`, `star_brightness`,
   `probe_ambiance` (a number; it ends a classic sky), `sun_azimuth`,
   `sun_elevation`, `moon_azimuth`, `moon_elevation` (degrees),
-  `glare_sharpness`, `glow_size` (the sliders' values). Water still comes
-  from `AURORA_DEMO_WATER_EEP`.
+  `glare_sharpness`, `glow_size` (the sliders' values). `water <field> <json>`
+  sets one value of the shown water, which becomes a fixed local one:
+  `fog_color`, `normal_scale` (`[x,y,z]`), `fog_density`,
+  `underwater_fog_mod`, `fresnel_scale`, `fresnel_offset`,
+  `blur_multiplier` (numbers), `wave1`, `wave2` (`[x,y]`, the normal map's
+  scroll; `[0,0]` holds the water still). The normal map has no control.
 - **`AURORA_DEMO_SKY_FLAGS=<flags>|none`**: the settings flags of the EEP
   day `AURORA_DEMO_SKY` gives the region (0 by default): 1 no copy, 2 no
   modify, 4 no transfer, 8 no save, added up; `none` leaves the `flags` key

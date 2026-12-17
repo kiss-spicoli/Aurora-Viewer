@@ -3044,6 +3044,20 @@ impl App {
                         (false, None) => control.answer(&format!("error sky {field}: no sky to edit")),
                     }
                 }
+                Command::Water(field, value) => {
+                    // the shown water becomes a fixed local one, then one
+                    // value changes it
+                    let kind = crate::world::env_select::SettingsKind::Water;
+                    let rights = self.world.eep.current_rights(kind);
+                    let (_, mut water) = self.world.eep.current();
+                    match crate::demo_control::set_water(&mut water, &field, &value) {
+                        Ok(()) => {
+                            self.world.eep.apply_local_water(water, rights);
+                            control.answer(&format!("ok water {field}"));
+                        }
+                        Err(e) => control.answer(&format!("error water {field}: {e}")),
+                    }
+                }
                 Command::Capture(file) => {
                     if let Some((files, _)) = &mut self.capture {
                         control.answer(&format!("ok capture {}", file.display()));
