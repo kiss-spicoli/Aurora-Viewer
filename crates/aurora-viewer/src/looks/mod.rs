@@ -164,6 +164,7 @@ look_fields!(
     lod_worn_original,
     others_attached_lights,
     draw_distance_stepping,
+    distance_bands,
 );
 
 /// A look the user saved.

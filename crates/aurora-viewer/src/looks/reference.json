@@ -21,6 +21,34 @@
   "color_blindness_strength": 1.0,
   "colored_sky_ambient": false,
   "contact_shadows": true,
+  "distance_bands": {
+    "enabled": false,
+    "far_exposure": 0.0,
+    "far_tint": [
+      1.0,
+      1.0,
+      1.0
+    ],
+    "inner": 2.5,
+    "manual_edges": false,
+    "mid_exposure": 0.0,
+    "mid_tint": [
+      1.0,
+      1.0,
+      1.0
+    ],
+    "near_exposure": 0.0,
+    "near_tint": [
+      1.0,
+      1.0,
+      1.0
+    ],
+    "outer": 12.5,
+    "rays_exposure": 0.0,
+    "water_far_exposure": 0.0,
+    "water_mid_exposure": 0.0,
+    "water_near_exposure": 0.0
+  },
   "dlss": false,
   "dlss_fg": false,
   "dlss_model": 0,

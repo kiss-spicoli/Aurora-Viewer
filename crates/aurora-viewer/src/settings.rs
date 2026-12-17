@@ -1876,6 +1876,10 @@ pub struct Settings {
     /// The looks the user saved, by name.
     pub looks: std::collections::BTreeMap<String, crate::looks::SavedLook>,
     /// The user's look while the reference look is on; never saved.
+    /// This session never writes settings.json (`demo_control`). As newer
+    /// upstream's field of the same name, which dev/base does not have yet.
+    #[serde(skip)]
+    pub(crate) save_blocked: bool,
     #[serde(skip)]
     pub look_held: Option<Box<serde_json::Map<String, serde_json::Value>>>,
     /// About Land as Firestorm's nine tabs (`ui/land`) instead of the
@@ -3307,6 +3311,7 @@ impl Default for Settings {
             reference_sky: false,
             looks: Default::default(),
             look_held: None,
+            save_blocked: false,
             classic_about_land: false,
             classic_search: false,
             classic_region_estate: false,
@@ -4717,6 +4722,9 @@ impl Settings {
 
     /// Write `self`, a copy from `to_saved`, as the file at `path`.
     fn write_saved(&self, path: &Path) {
+        if self.save_blocked {
+            return;
+        }
         // Over a newer build's file, write ours over theirs: what this build
         // does not know, and what it could not read and left unchanged, stay.
         let bytes = match &self.newer_file {
