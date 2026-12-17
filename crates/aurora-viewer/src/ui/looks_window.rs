@@ -43,6 +43,7 @@ fn body(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, state: &mut State) -> 
     for (label, value) in [
         (aurora_i18n::tr!("looks-sun-gain"), &mut s.sun_gain),
         (aurora_i18n::tr!("looks-ambient-gain"), &mut s.ambient_gain),
+        (aurora_i18n::tr!("looks-reflection-gain"), &mut s.reflection_gain),
     ] {
         ui.label(label);
         changed |= ui
@@ -54,7 +55,7 @@ fn body(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, state: &mut State) -> 
             ui.weak(aurora_i18n::tr!("looks-contrast", stops = format!("{stops:+.1}")));
         }
         if ui.button(aurora_i18n::tr!("looks-reset")).clicked() {
-            (s.sun_gain, s.ambient_gain) = (1.0, 1.0);
+            (s.sun_gain, s.ambient_gain, s.reflection_gain) = (1.0, 1.0, 1.0);
             changed = true;
         }
     });

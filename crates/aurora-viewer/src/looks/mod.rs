@@ -50,6 +50,7 @@ look_fields!(
     // light balance and image
     sun_gain,
     ambient_gain,
+    reflection_gain,
     exposure,
     tonemapper,
     tonemap_mix,

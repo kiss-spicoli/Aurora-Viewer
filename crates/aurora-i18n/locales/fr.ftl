@@ -17764,6 +17764,7 @@ looks-reference-hint = Désactivez-le pour retrouver vos réglages. Les changeme
 looks-balance = Équilibre de la lumière
 looks-sun-gain = Gain du soleil
 looks-ambient-gain = Gain de l'ambiance
+looks-reflection-gain = Gain des reflets
 looks-contrast = Éclairé contre ombré : { $stops } IL
 looks-reset = Réinitialiser
 looks-saved = Rendus enregistrés

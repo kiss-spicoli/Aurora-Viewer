@@ -1870,6 +1870,11 @@ pub struct Settings {
     /// Ambient light on surfaces (sky and reflection probes), times this
     /// (looks; 1: the sky's own).
     pub ambient_gain: f32,
+    /// The looks' reflection gain: the light of the surroundings reflected by
+    /// shiny and metallic surfaces (the sky, the probes, the mirrors). 1 is
+    /// the reference; the ambient gain leaves it alone, it only scales the
+    /// diffuse ambient.
+    pub reflection_gain: f32,
     /// The reference look's sky and water are drawn instead of the
     /// environment's (looks.rs).
     pub reference_sky: bool,
@@ -3308,6 +3313,7 @@ impl Default for Settings {
             photo_held: None,
             sun_gain: 1.0,
             ambient_gain: 1.0,
+            reflection_gain: 1.0,
             reference_sky: false,
             looks: Default::default(),
             look_held: None,

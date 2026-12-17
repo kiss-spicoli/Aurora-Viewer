@@ -17758,6 +17758,7 @@ looks-reference-hint = Switch off to get your own settings back. Changes made wh
 looks-balance = Light balance
 looks-sun-gain = Sunlight gain
 looks-ambient-gain = Ambient gain
+looks-reflection-gain = Reflection gain
 looks-contrast = Lit against shadowed: { $stops } stops
 looks-reset = Reset
 looks-saved = Saved looks
