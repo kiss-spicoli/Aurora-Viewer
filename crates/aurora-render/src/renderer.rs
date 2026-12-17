@@ -12942,7 +12942,8 @@ impl Backend {
         u.sun_dir = f.sun_dir.normalize_or(Vec3::Z).extend(f.sun_visible).to_array();
         u.sun_color = f.sun_color.extend(1.0).to_array();
         u.sky_zenith = f.sky_zenith.extend(1.0).to_array();
-        u.sky_horizon = f.sky_horizon.extend(1.0).to_array();
+        // w: the reflection gain (common.wgsl shade_pbr, object.wgsl legacy_light)
+        u.sky_horizon = f.sky_horizon.extend(f.reflection_gain).to_array();
         // w: the ambient gain (common.wgsl shade_pbr)
         u.ground_color = f.ground_color.extend(f.ambient_gain).to_array();
         u.fog = f.fog_color.extend(f.fog_density).to_array();

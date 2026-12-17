@@ -17396,6 +17396,7 @@ looks-reference-hint = オフにすると自分の設定に戻ります。オン
 looks-balance = 光のバランス
 looks-sun-gain = 日光のゲイン
 looks-ambient-gain = 環境光のゲイン
+looks-reflection-gain = 反射のゲイン
 looks-contrast = 日向と日陰の差: { $stops } 段
 looks-reset = リセット
 looks-saved = 保存したルック

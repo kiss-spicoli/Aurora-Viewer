@@ -3358,7 +3358,8 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
         env = mix(env, m.rgb, m.a);
         occl = mix(occl, 1.0, m.a);
     }
-    col += env * env_brdf(f0, env_rough, nv) * occl * mat_ao;
+    // the looks' reflection gain, on the reflected surroundings
+    col += env * env_brdf(f0, env_rough, nv) * occl * mat_ao * frame.sky_horizon.w;
     return col;
 }
 

@@ -14626,6 +14626,12 @@ impl App {
             sky_horizon: env.horizon,
             ground_color: env.ground,
             ambient_gain: self.settings.ambient_gain.clamp(0.0, *crate::looks::GAIN_RANGE.end()),
+            // (not on the classic skies, as the sun gain)
+            reflection_gain: if env.sky.no_post {
+                1.0
+            } else {
+                self.settings.reflection_gain.clamp(0.0, *crate::looks::GAIN_RANGE.end())
+            },
             fog_color: env.fog_color,
             fog_density: env.fog_density,
             exposure: self.photo_exposure(),

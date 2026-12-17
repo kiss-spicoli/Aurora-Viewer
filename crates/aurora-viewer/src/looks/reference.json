@@ -1,5 +1,6 @@
 {
   "ambient_gain": 1.0,
+  "reflection_gain": 1.0,
   "anisotropy": 8,
   "antialiasing": 6,
   "ao_method": 1,
