@@ -13,6 +13,10 @@ use crate::ui::{menu, widgets};
 use crate::world::standins::store::{self, Loaded, Saved};
 use crate::world::standins::{Change, Refusal, STAND};
 
+/// How far a stand-in steps up (m above its feet), and how far ahead it
+/// looks for the next tread.
+const STEP_UP: f32 = 0.5;
+const STRIDE: f32 = 0.3;
 /// Dropped by the hold without a word: the viewer sends these by itself.
 const QUIET: &[&str] = &[
     "AgentControls",
@@ -43,6 +47,7 @@ enum MenuAction {
     Release,
     Hide(bool),
     Follow(bool),
+    Hover,
     Delete,
 }
 
@@ -62,6 +67,12 @@ pub(super) struct StandInSession {
     rename: Option<(u32, String, bool)>,
     /// Where each drawn stand-in was on screen (pixels), for the scenario.
     screen: Vec<(Uuid, (f32, f32))>,
+    /// The stand-in last made or named, for a command that names none.
+    last: Option<u32>,
+    /// Where a double click sent the adopted one, and whether to run.
+    goto: Option<(Vec3, bool)>,
+    /// The stand-in whose hover height is being set.
+    hover: Option<u32>,
     /// The camera as it was before adopting.
     pub home: Option<crate::camera::Camera>,
     /// The stand-in the camera is on.
@@ -123,37 +134,84 @@ impl App {
 
     pub(super) fn standin_command(&mut self, cmd: StandInCommand) {
         self.standin_demo_clips();
+        match cmd {
+            // a chain stops at the first that is refused
+            StandInCommand::Chain(list) => {
+                for one in list {
+                    if !self.standin_one(one) {
+                        break;
+                    }
+                }
+            }
+            one => {
+                self.standin_one(one);
+            }
+        }
+        self.standin_save();
+    }
+
+    /// The stand-in a command names, or, with none named, the one last made
+    /// or named (else the adopted one). It becomes the one last named.
+    fn standin_target(&mut self, who: Option<&str>) -> Result<u32, Refusal> {
+        let number = match who {
+            Some(who) => self.standin_named(who)?,
+            None => self
+                .standins
+                .last
+                .filter(|n| self.world.standin_name(*n).is_some())
+                .or_else(|| self.world.adopted_standin())
+                .ok_or(Refusal::NoSuchStandIn)?,
+        };
+        self.standins.last = Some(number);
+        Ok(number)
+    }
+
+    /// Carry out one command; false when it was refused (or not understood).
+    fn standin_one(&mut self, cmd: StandInCommand) -> bool {
         let result = match cmd {
             StandInCommand::New { follow } => self.world.new_standin(follow).map(|n| {
-                self.standin_say(aurora_i18n::tr!("standin-made", number = n));
+                self.standins.last = Some(n);
+                self.standin_say(aurora_i18n::tr!("standin-new", number = n));
             }),
-            StandInCommand::Adopt(who) => self.standin_named(&who).and_then(|n| self.adopt_standin(n)),
+            // "me" is the avatar we logged in as
+            StandInCommand::Adopt(Some(who)) if who.eq_ignore_ascii_case("me") => {
+                self.release_standin();
+                Ok(())
+            }
+            StandInCommand::Adopt(who) => self.standin_target(who.as_deref()).and_then(|n| self.adopt_standin(n)),
             StandInCommand::Release => {
                 self.release_standin();
                 Ok(())
             }
-            StandInCommand::Delete(who) => self.standin_delete_spec(&who),
-            StandInCommand::Hide(who) => self.standin_named(&who).and_then(|n| self.hide_standin(n, true)),
-            StandInCommand::Reveal(who) => self.standin_named(&who).and_then(|n| self.hide_standin(n, false)),
-            StandInCommand::Rename(who, name) => self.standin_named(&who).and_then(|n| {
+            StandInCommand::Delete(Some(spec)) => self.standin_delete_spec(&spec),
+            StandInCommand::Delete(None) => self.standin_target(None).and_then(|n| self.delete_standin(n)),
+            StandInCommand::Hide(who) => self.standin_target(who.as_deref()).and_then(|n| self.hide_standin(n, true)),
+            StandInCommand::Reveal(who) => self.standin_target(who.as_deref()).and_then(|n| self.hide_standin(n, false)),
+            StandInCommand::Rename(who, name) => self.standin_target(who.as_deref()).and_then(|n| {
                 self.world.rename_standin(n, &name)?;
                 self.standin_say(aurora_i18n::tr!("standin-named", number = n, name = name.as_str()));
                 Ok(())
             }),
-            StandInCommand::Follow(who, follow) => self.standin_named(&who).and_then(|n| self.world.set_standin_follow(n, follow)),
+            StandInCommand::Follow(who, follow) => self
+                .standin_target(who.as_deref())
+                .and_then(|n| self.world.set_standin_follow(n, follow)),
             StandInCommand::List { all } => {
                 self.standin_list_command(all);
                 Ok(())
             }
             StandInCommand::Usage => {
                 self.standin_say(aurora_i18n::tr!("standin-usage"));
-                Ok(())
+                return false;
             }
+            StandInCommand::Chain(_) => Ok(()),
         };
-        if let Err(r) = result {
-            self.standin_say(refusal(r));
+        match result {
+            Ok(()) => true,
+            Err(r) => {
+                self.standin_say(refusal(r));
+                false
+            }
         }
-        self.standin_save();
     }
 
     /// One line of `/standin list`: number, name, then every status.
@@ -335,12 +393,30 @@ impl App {
         Ok(())
     }
 
-    /// What is under a stand-in at `position`, object or land, up to `step`
-    /// above its feet.
-    pub(super) fn standin_floor(&self, position: Vec3, step: f32) -> Option<f32> {
+    /// What is under a stand-in at `position` (its root `half` above its
+    /// feet), object or land, up to `step` above its feet.
+    pub(super) fn standin_floor(&self, position: Vec3, half: f32, step: f32) -> Option<f32> {
         self.scene
-            .preview_floor(&self.world, position, position.z - STAND + step)
+            .preview_floor(&self.world, position, position.z - half + step)
             .or_else(|| self.world.ground_height(position))
+    }
+
+    /// What the adopted stand-in walks on: under it, and a stride ahead, so
+    /// that a stair's next tread takes it up as a body's front foot would.
+    pub(super) fn adopted_floor(&self) -> Option<f32> {
+        let number = self.world.adopted_standin()?;
+        let half = self.world.standin_half(number);
+        let at = self.world.agent.position;
+        let here = self.standin_floor(at, half, STEP_UP);
+        let heading = self.world.agent.velocity.truncate();
+        if heading.length_squared() < 0.25 {
+            return here;
+        }
+        let ahead = at + heading.normalize().extend(0.0) * STRIDE;
+        match (here, self.standin_floor(ahead, half, STEP_UP)) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     /// A name over each drawn stand-in (not under Hide Name Tags).
@@ -392,6 +468,7 @@ impl App {
     }
 
     fn standin_menu_do(&mut self, number: u32, action: MenuAction) {
+        self.standins.last = Some(number);
         let result = match action {
             MenuAction::Adopt => self.adopt_standin(number),
             MenuAction::Rename => {
@@ -403,7 +480,8 @@ impl App {
             }
             MenuAction::Duplicate => self.world.duplicate_standin(number).map(|new| {
                 let name = self.world.standin_name(new).unwrap_or_default();
-                self.standin_say(aurora_i18n::tr!("standin-duplicated", name = name.as_str()));
+                self.standins.last = Some(new);
+                self.standin_say(aurora_i18n::tr!("standin-duplicated", number = new, name = name.as_str()));
             }),
             MenuAction::Dress => self.world.dress_standin_as_me(number).map(|()| {
                 let name = self.world.standin_name(number).unwrap_or_default();
@@ -415,6 +493,10 @@ impl App {
             }
             MenuAction::Hide(hidden) => self.hide_standin(number, hidden),
             MenuAction::Follow(follow) => self.world.set_standin_follow(number, follow),
+            MenuAction::Hover => {
+                self.standins.hover = Some(number);
+                Ok(())
+            }
             MenuAction::Delete => self.delete_standin(number),
         };
         if let Err(r) = result {
@@ -441,6 +523,7 @@ impl App {
     pub(super) fn standin_windows(&mut self, ctx: &egui::Context, p: &Palette) {
         self.standin_menu_window(ctx, p);
         self.standin_rename_window(ctx, p);
+        self.standin_hover_window(ctx, p);
     }
 
     fn standin_menu_window(&mut self, ctx: &egui::Context, p: &Palette) {
@@ -482,6 +565,9 @@ impl App {
             if menu::check(ui, p, "walk", aurora_i18n::tr!("standin-menu-follow"), follows, true) {
                 chosen = Some(MenuAction::Follow(!follows));
             }
+            if menu::item(ui, p, "arrows-down-up", aurora_i18n::tr!("standin-menu-hover")) {
+                chosen = Some(MenuAction::Hover);
+            }
             if menu::item(ui, p, "trash-filled", aurora_i18n::tr!("standin-menu-delete")) {
                 chosen = Some(MenuAction::Delete);
             }
@@ -491,6 +577,40 @@ impl App {
         }
         if let Some(action) = chosen {
             self.standin_menu_do(number, action);
+        }
+    }
+
+    /// The hover height of one stand-in alone: a slider under its name.
+    fn standin_hover_window(&mut self, ctx: &egui::Context, p: &Palette) {
+        let Some(number) = self.standins.hover else {
+            return;
+        };
+        let (Some(name), Some(mut value)) = (self.world.standin_name(number), self.world.standin_hover_height(number)) else {
+            self.standins.hover = None;
+            return;
+        };
+        let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let before = value;
+        egui::Area::new(egui::Id::unique("standin_hover"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                widgets::overlay(ui, p, egui::Margin::same(14), |ui| {
+                    ui.set_width(300.0);
+                    ui.label(format!("{} · {name}", aurora_i18n::tr!("standin-menu-hover")));
+                    ui.add(
+                        egui::Slider::new(&mut value, crate::world::hover_height::MIN..=crate::world::hover_height::MAX)
+                            .suffix(" m")
+                            .step_by(0.01),
+                    );
+                    close |= widgets::flat_button(ui, p, aurora_i18n::tr!("common-close")).clicked();
+                });
+            });
+        if value != before {
+            let _ = self.world.set_standin_hover(number, value);
+        }
+        if close {
+            self.standins.hover = None;
         }
     }
 
@@ -561,6 +681,7 @@ impl App {
         }
         // checked first: a refusal must leave the hold and the camera alone
         self.world.can_adopt(number)?;
+        self.standins.goto = None;
         // the network first: nothing of the switch reaches the region
         self.net.hold();
         if self.standins.home.is_none() {
@@ -585,7 +706,50 @@ impl App {
         Ok(())
     }
 
+    /// A double click on the world while a stand-in is driven: it goes
+    /// there (the double-click action chosen: Teleport puts it there at once,
+    /// Walk and Run walk it there), and nothing is asked of the region. True
+    /// when it took the click.
+    pub(super) fn standin_double_click(&mut self, point: Vec3, action: crate::autopilot::DoubleClick) -> bool {
+        use crate::autopilot::DoubleClick;
+        let Some(number) = self.world.adopted_standin() else {
+            return false;
+        };
+        match action {
+            DoubleClick::Nothing => {}
+            DoubleClick::Teleport => {
+                self.standins.goto = None;
+                self.world.move_adopted_standin(point);
+            }
+            DoubleClick::Walk => self.standins.goto = Some((point, false)),
+            DoubleClick::Run => self.standins.goto = Some((point, true)),
+        }
+        let _ = number;
+        true
+    }
+
+    /// The keys that drive the adopted stand-in: ours, or, on its way to
+    /// where a double click sent it, forward toward there until it arrives
+    /// or a movement key is pressed.
+    pub(super) fn standin_drive_input(&mut self) -> MoveInput {
+        let mut input = self.input;
+        let Some((target, run)) = self.standins.goto else {
+            return input;
+        };
+        let keys = input.forward || input.back || input.strafe_left || input.strafe_right || input.up || input.down;
+        let delta = (target - self.world.agent.position).truncate();
+        if keys || delta.length() < 0.4 || !delta.is_finite() {
+            self.standins.goto = None;
+            return input;
+        }
+        self.world.agent.yaw = delta.y.atan2(delta.x);
+        input.forward = true;
+        input.run = run;
+        input
+    }
+
     pub(super) fn release_standin(&mut self) {
+        self.standins.goto = None;
         if let Some(number) = self.world.release_standin() {
             let name = self.world.standin_name(number).unwrap_or_default();
             self.standin_say(aurora_i18n::tr!("standin-released", name = name.as_str()));
@@ -738,7 +902,8 @@ impl App {
         // (a logout or a new world drops the adoption by itself)
         self.standin_restore();
         for (number, position) in self.world.unsettled_standins() {
-            let floor = self.standin_floor(position, STAND + 0.5);
+            let half = self.world.standin_half(number);
+            let floor = self.standin_floor(position, half, STEP_UP);
             self.world.settle_standin(number, floor);
         }
         for name in self.net.take_dropped() {
@@ -747,7 +912,8 @@ impl App {
             }
         }
         for (number, position) in self.world.rechecks_due() {
-            let floor = self.standin_floor(position, STAND + 0.5);
+            let half = self.world.standin_half(number);
+            let floor = self.standin_floor(position, half, STEP_UP);
             self.world.recheck_standin(number, floor);
         }
         self.standin_report_arrival();
@@ -889,10 +1055,13 @@ impl App {
                     before.distance(self.camera.position) > 0.5,
                     "the camera sent is not the camera used",
                 );
-                self.net.send(aurora_net::NetCommand::TeleportHome);
-                self.demo_check(self.net.take_dropped().iter().any(|n| n == "TeleportHome"), "an action is refused");
+                self.net.send(aurora_net::NetCommand::CancelRegionRestart);
+                self.demo_check(
+                    self.net.take_dropped().iter().any(|n| n == "CancelRegionRestart"),
+                    "an action is refused",
+                );
                 let at = self.world.agent.position;
-                let off = self.standin_floor(at, 0.5).map_or(f32::MAX, |f| (at.z - STAND - f).abs());
+                let off = self.standin_floor(at, STAND, 0.5).map_or(f32::MAX, |f| (at.z - STAND - f).abs());
                 self.demo_check(off < 0.1, &format!("it stands on what is under it ({off:.2} m off)"));
                 // a view of its own, to find again
                 self.camera.orbit_yaw = 1.0;

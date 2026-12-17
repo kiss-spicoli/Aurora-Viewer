@@ -20,6 +20,14 @@ const DISTANCE: f32 = 1.0;
 #[derive(Debug, Clone)]
 pub(super) struct AvatarParts(Vec<Part>);
 
+impl AvatarParts {
+    /// The height of the avatar object (what the region places it by): its
+    /// root stands half of it above the floor.
+    pub(super) fn body_height(&self) -> f32 {
+        self.0.first().map_or(0.0, |root| root.update.scale.z)
+    }
+}
+
 #[derive(Debug, Clone)]
 struct Part {
     parent: Option<usize>,

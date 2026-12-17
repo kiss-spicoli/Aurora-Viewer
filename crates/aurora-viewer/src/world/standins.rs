@@ -38,6 +38,8 @@ const ARRIVAL_WAIT: f32 = 3.0;
 /// and how often it looks.
 const RECHECK_FOR: f32 = 30.0;
 const RECHECK_EVERY: f32 = 1.0;
+/// How far below where it was brought a follower may be put down at once (m).
+const ARRIVAL_DROP: f32 = 2.5;
 /// Texture slots whose bake is kept (the avatar's face list is shorter).
 const BAKE_SLOTS: usize = 64;
 
@@ -61,6 +63,8 @@ pub struct Outfit {
     /// AvatarAppearance values (the shape).
     params: Vec<u8>,
     hover: f32,
+    /// Half the height of its body: how far its root stands above the floor.
+    half: f32,
     /// The bake of each texture slot.
     bakes: Vec<Option<Uuid>>,
     /// Moves when it is dressed again, for the scene to build it again.
@@ -90,6 +94,8 @@ pub struct StandIn {
     /// height it was brought to). A platform or other floor that loads late
     /// lifts it to that.
     recheck: Option<(f32, f32, f32)>,
+    /// A hover height of its own, else the outfit's (m).
+    hover: Option<f32>,
     /// The user's name for it.
     name: Option<String>,
     hidden: bool,
@@ -352,14 +358,15 @@ impl World {
         let Some(index) = self.standins.position_of(number) else {
             return;
         };
+        let half = self.half_of(index);
         let s = &mut self.standins.list[index];
         if let Some((_, next, _)) = &mut s.recheck {
             *next = RECHECK_EVERY;
         }
         if let Some(floor) = floor
-            && floor + STAND > s.agent.position.z + 0.05
+            && floor + half > s.agent.position.z + 0.05
         {
-            let position = s.agent.position.with_z(floor + STAND);
+            let position = s.agent.position.with_z(floor + half);
             s.agent = AgentState::standing_at(position, s.agent.yaw);
             self.place_standin(index);
         }
@@ -370,13 +377,19 @@ impl World {
         let Some(index) = self.standins.position_of(number) else {
             return;
         };
+        let half = self.half_of(index);
         let s = &mut self.standins.list[index];
         s.unsettled = false;
-        if s.arrival_wait.take().is_some() {
+        let brought = s.arrival_wait.take().is_some();
+        if brought {
             s.recheck = Some((RECHECK_FOR, RECHECK_EVERY, s.agent.position.z));
         }
+        // (one brought along starts at our height; a floor far below that is
+        // land under a platform that has not come yet: it waits for it)
+        let from = s.agent.position.z;
+        let floor = floor.filter(|f| !brought || f + half >= from - ARRIVAL_DROP);
         if let Some(floor) = floor.filter(|_| !s.agent.flying) {
-            let position = s.agent.position.with_z(floor + STAND);
+            let position = s.agent.position.with_z(floor + half);
             s.agent = AgentState::standing_at(position, s.agent.yaw);
             self.place_standin(index);
         }
@@ -418,8 +431,16 @@ impl World {
             .or_else(|| self.shown_appearance(&me).map(|(a, _)| a.visual_params.clone()))
             .unwrap_or_default();
         let bakes = (0..BAKE_SLOTS).map(|slot| self.worn_bake_texture(own, slot)).collect();
+        let half = parts.body_height() * 0.5;
+        // (a height the region has not told yet: the default body's)
+        let half = if half.is_finite() && (0.4..=1.6).contains(&half) {
+            half
+        } else {
+            STAND
+        };
         Some(Arc::new(Outfit {
             parts,
+            half,
             params,
             hover: self.appearance_hover(&me),
             bakes,
@@ -433,6 +454,15 @@ impl World {
         let index = self.standins.position_of(number).ok_or(Refusal::NoSuchStandIn)?;
         let generation = self.standins.list[index].outfit.as_ref().map_or(1, |o| o.generation + 1);
         let outfit = self.capture_outfit(generation).ok_or(Refusal::NotReady)?;
+        // a taller or shorter body: its root rises or falls to keep the feet
+        let rise = outfit.half - self.half_of(index);
+        if self.standins.adopted == Some(number) {
+            self.agent.position.z += rise;
+            self.agent.server_pos.z += rise;
+        } else {
+            self.standins.list[index].agent.position.z += rise;
+            self.standins.list[index].agent.server_pos.z += rise;
+        }
         self.standins.list[index].outfit = Some(outfit);
         // drawn again, dressed anew
         if self.standins.list[index].drawn {
@@ -452,7 +482,29 @@ impl World {
     }
 
     pub(super) fn standin_hover(&self, id: &Uuid) -> Option<f32> {
-        Some(self.standins.by_id(id)?.outfit.as_ref()?.hover)
+        let s = self.standins.by_id(id)?;
+        s.hover.or_else(|| Some(s.outfit.as_ref()?.hover))
+    }
+
+    /// Its hover height (m), as drawn.
+    pub fn standin_hover_height(&self, number: u32) -> Option<f32> {
+        self.standin_hover(&self.standin_id(number)?)
+    }
+
+    /// Give it a hover height of its own.
+    pub fn set_standin_hover(&mut self, number: u32, hover: f32) -> Result<(), Refusal> {
+        let index = self.standins.position_of(number).ok_or(Refusal::NoSuchStandIn)?;
+        self.standins.list[index].hover = Some(hover.clamp(super::hover_height::MIN, super::hover_height::MAX));
+        Ok(())
+    }
+
+    /// How far its root stands above the floor: half the height of its body.
+    pub fn standin_half(&self, number: u32) -> f32 {
+        self.standins.position_of(number).map_or(STAND, |i| self.half_of(i))
+    }
+
+    fn half_of(&self, index: usize) -> f32 {
+        self.standins.list[index].outfit.as_ref().map_or(STAND, |o| o.half)
     }
 
     /// The bake in a texture slot of a stand-in that has an outfit: Some of
@@ -564,6 +616,7 @@ impl World {
             agent,
             region,
             outfit,
+            hover: None,
             unsettled: true,
             arrival_wait: None,
             recheck: None,
@@ -631,6 +684,20 @@ impl World {
         Ok(())
     }
 
+    /// Put the adopted stand-in at `point` (on what is there), standing.
+    pub fn move_adopted_standin(&mut self, point: Vec3) {
+        let Some(index) = self.standins.adopted.and_then(|n| self.standins.position_of(n)) else {
+            return;
+        };
+        let position = point + Vec3::Z * self.half_of(index);
+        if !position.is_finite() {
+            return;
+        }
+        self.agent.server_pos = position;
+        self.agent.position = position;
+        self.agent.velocity = Vec3::ZERO;
+    }
+
     /// Back to the logged-in avatar; the stand-in stays as it was left.
     pub fn release_standin(&mut self) -> Option<u32> {
         let number = self.standins.adopted.take()?;
@@ -676,6 +743,8 @@ impl World {
         let Some(index) = self.standins.adopted.and_then(|n| self.standins.position_of(n)) else {
             return;
         };
+        // (the agent's own floor is for the default body: shift it to this one)
+        let floor = floor.map(|f| f + self.half_of(index) - STAND);
         self.agent.simulate_locally(input, mouselook, floor, dt, automatic_land);
         self.agent.position = self.agent.server_pos;
         let speed = self.agent.velocity.truncate().length();
@@ -764,6 +833,7 @@ impl World {
                 agent,
                 region: kept.region,
                 outfit: None,
+                hover: None,
                 unsettled: false,
                 arrival_wait: None,
                 recheck: None,
@@ -928,7 +998,8 @@ impl World {
                 && s.follows_teleport
                 && let Some(offset) = s.offset.take()
             {
-                let position = ours + offset;
+                // (at our height: the floor it finds then is the one we stand on)
+                let position = (ours + offset).with_z(ours.z);
                 let (yaw, flying) = (s.agent.yaw, s.agent.flying);
                 s.agent = AgentState::standing_at(position, yaw);
                 s.agent.flying = flying;
@@ -1112,6 +1183,7 @@ mod tests {
                 agent: AgentState::default(),
                 region,
                 outfit: None,
+                hover: None,
                 unsettled: false,
                 arrival_wait: None,
                 recheck: None,
@@ -1405,19 +1477,20 @@ mod tests {
     fn a_standin_stands_on_the_floor_given() {
         let mut w = world();
         let n = w.new_standin(false).expect("made");
+        let half = w.standin_half(n);
         assert_eq!(w.unsettled_standins().len(), 1);
         w.settle_standin(n, Some(30.0));
-        assert!((at(&w, n).z - (30.0 + STAND)).abs() < 0.01);
+        assert!((at(&w, n).z - (30.0 + half)).abs() < 0.01);
         assert!(w.unsettled_standins().is_empty());
         w.adopt_standin(n).expect("adopted");
         for _ in 0..30 {
             w.drive_standin(&walk(), false, Some(30.0), 0.033, true);
         }
-        assert!((w.agent.position.z - (30.0 + STAND)).abs() < 0.01, "walks on it");
+        assert!((w.agent.position.z - (30.0 + half)).abs() < 0.01, "walks on it");
         for _ in 0..90 {
             w.drive_standin(&walk(), false, Some(20.0), 0.033, true);
         }
-        assert!((w.agent.position.z - (20.0 + STAND)).abs() < 0.01, "falls off its edge");
+        assert!((w.agent.position.z - (20.0 + half)).abs() < 0.01, "falls off its edge");
     }
 
     #[test]
@@ -1454,24 +1527,114 @@ mod tests {
     fn a_floor_that_loads_late_lifts_a_follower_but_never_lowers_it() {
         let mut w = world();
         let n = w.new_standin(true).expect("made");
+        let half = w.standin_half(n);
         w.standins.list[0].arrival_wait = Some(0.0);
-        w.settle_standin(n, Some(1.0));
-        assert!((at(&w, n).z - (1.0 + STAND)).abs() < 0.01, "on the ground first");
+        // (the land, a little below where it was brought to)
+        w.settle_standin(n, Some(23.2));
+        assert!((at(&w, n).z - (23.2 + half)).abs() < 0.01, "on the ground first");
         assert!(w.rechecks_due().is_empty(), "not at once");
         w.update_standins(1.1);
         let due = w.rechecks_due();
         assert_eq!(due.len(), 1);
         assert!(due[0].1.z > 20.0, "it looks from where it was brought to");
         w.recheck_standin(n, Some(24.0));
-        assert!((at(&w, n).z - (24.0 + STAND)).abs() < 0.01, "lifted onto the platform");
+        assert!((at(&w, n).z - (24.0 + half)).abs() < 0.01, "lifted onto the platform");
         assert!(w.rechecks_due().is_empty());
         w.update_standins(1.1);
         w.recheck_standin(n, Some(2.0));
-        assert!((at(&w, n).z - (24.0 + STAND)).abs() < 0.01, "not lowered");
+        assert!((at(&w, n).z - (24.0 + half)).abs() < 0.01, "not lowered");
         for _ in 0..40 {
             w.update_standins(1.0);
         }
         assert!(w.rechecks_due().is_empty(), "it stops looking");
+    }
+
+    #[test]
+    fn a_standins_root_stands_half_its_own_height_above_the_floor() {
+        let mut w = world();
+        let me = w.agent_id;
+        let own = w.objects.index_of_uuid(&me).expect("us");
+        w.objects.get_mut(own).expect("us").scale.z = 1.6;
+        let short = w.new_standin(false).expect("made");
+        assert!((w.standin_half(short) - 0.8).abs() < 1e-4);
+        w.settle_standin(short, Some(10.0));
+        assert!((at(&w, short).z - 10.8).abs() < 0.01);
+        // we grow; it keeps its height until it is dressed as we are
+        w.objects.get_mut(own).expect("us").scale.z = 2.2;
+        let tall = w.new_standin(false).expect("made");
+        assert!((w.standin_half(tall) - 1.1).abs() < 1e-4);
+        assert!((w.standin_half(short) - 0.8).abs() < 1e-4);
+        w.dress_standin_as_me(short).expect("dressed");
+        assert!((w.standin_half(short) - 1.1).abs() < 1e-4);
+        assert!((at(&w, short).z - 11.1).abs() < 0.01, "it rose with its body: feet on the floor");
+        // adopted, the same
+        w.adopt_standin(tall).expect("adopted");
+        w.objects.get_mut(own).expect("us").scale.z = 1.6;
+        let before = w.agent.position.z;
+        w.dress_standin_as_me(tall).expect("dressed");
+        assert!((w.agent.position.z - (before - 0.3)).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_standin_has_a_hover_height_of_its_own() {
+        let mut w = world();
+        let a = w.new_standin(false).expect("made");
+        let b = w.new_standin(false).expect("made");
+        let (ida, idb) = (w.standin_id(a).expect("listed"), w.standin_id(b).expect("listed"));
+        let ours = w.appearance_hover(&ida);
+        w.set_standin_hover(a, 0.4).expect("set");
+        assert!((w.appearance_hover(&ida) - 0.4).abs() < 1e-6);
+        assert!((w.appearance_hover(&idb) - ours).abs() < 1e-6, "the other keeps its own");
+        w.set_standin_hover(a, 99.0).expect("set");
+        assert!(w.standin_hover_height(a).expect("a") <= super::super::hover_height::MAX);
+    }
+
+    #[test]
+    fn a_follower_begins_at_our_height_and_waits_rather_than_drop_through_a_missing_floor() {
+        let mut w = world();
+        let follower = w.new_standin(true).expect("made");
+        w.settle_standin(follower, Some(5.0));
+        assert!(at(&w, follower).z < 7.0);
+        w.teleporting = true;
+        w.update_standins(0.02);
+        w.update_standins(0.02);
+        let there = w.main_region.expect("region") + 1;
+        w.ensure_region(there, (256, 256));
+        w.main_region = Some(there);
+        w.agent = AgentState::standing_at(Vec3::new(40.0, 40.0, 25.0), 0.0);
+        w.teleporting = false;
+        w.update_standins(0.02);
+        assert!((at(&w, follower).z - 25.0).abs() < 0.01, "at our height, not where it stood before");
+        for _ in 0..40 {
+            w.update_standins(0.1);
+        }
+        for region in w.regions.values_mut() {
+            region.heightmap.patch_received.fill(true);
+        }
+        assert_eq!(w.unsettled_standins().len(), 1);
+        // only the land is known, far below the platform we stand on
+        w.settle_standin(follower, Some(2.0));
+        assert!(
+            (at(&w, follower).z - 25.0).abs() < 0.01,
+            "it does not drop to land under the platform"
+        );
+        // the platform comes: it stands on it
+        let half = w.standin_half(follower);
+        w.recheck_standin(follower, Some(25.0 - half));
+        assert!((at(&w, follower).z - 25.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_double_click_moves_the_adopted_standin_and_us_not() {
+        let mut w = world();
+        let ours = w.agent_global();
+        let n = w.new_standin(false).expect("made");
+        w.adopt_standin(n).expect("adopted");
+        let half = w.standin_half(n);
+        w.move_adopted_standin(Vec3::new(60.0, 70.0, 22.0));
+        assert!(w.agent.position.distance(Vec3::new(60.0, 70.0, 22.0 + half)) < 0.01);
+        w.update_standins(0.02);
+        assert_eq!(w.agent_global(), ours);
     }
 
     #[test]

@@ -209,24 +209,41 @@ pub enum StandInCommand {
     New {
         follow: bool,
     },
-    /// Each `String` first names a stand-in by its number or its name.
-    Adopt(String),
+    /// Each `String` names a stand-in by its number or its name; with none,
+    /// the one last made or named.
+    Adopt(Option<String>),
     Release,
     /// By number or name, or as `grid/sim/{number|name}`.
-    Delete(String),
-    Hide(String),
-    Reveal(String),
-    Rename(String, String),
-    Follow(String, bool),
+    Delete(Option<String>),
+    Hide(Option<String>),
+    Reveal(Option<String>),
+    Rename(Option<String>, String),
+    Follow(Option<String>, bool),
     /// Those of the region we are in; `all`: of every grid and region.
     List {
         all: bool,
     },
     Usage,
+    /// Several, separated by `;`: `new; rename Erica; adopt`.
+    Chain(Vec<StandInCommand>),
 }
 
 impl StandInCommand {
     fn parse(i: &mut Scanner<'_>) -> Self {
+        let rest = i.rest();
+        if !rest.contains(';') {
+            return Self::parse_one(i);
+        }
+        let list: Vec<Self> = rest
+            .split(';')
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+            .map(|part| Self::parse_one(&mut Scanner::new(part)))
+            .collect();
+        if list.is_empty() { Self::Usage } else { Self::Chain(list) }
+    }
+
+    fn parse_one(i: &mut Scanner<'_>) -> Self {
         let who = |i: &mut Scanner<'_>| i.word().map(str::to_owned);
         let command = match i.word() {
             Some("new") => match i.word() {
@@ -234,19 +251,25 @@ impl StandInCommand {
                 Some("follow") => Some(Self::New { follow: true }),
                 _ => None,
             },
-            Some("adopt") => who(i).map(Self::Adopt),
+            Some("adopt") => Some(Self::Adopt(who(i))),
             Some("release") => Some(Self::Release),
             // (a region's name may hold spaces)
             Some("delete" | "remove") => {
                 let words: Vec<&str> = std::iter::from_fn(|| i.word()).collect();
-                (!words.is_empty()).then(|| Self::Delete(words.join(" ")))
+                Some(Self::Delete((!words.is_empty()).then(|| words.join(" "))))
             }
-            Some("hide") => who(i).map(Self::Hide),
-            Some("reveal") => who(i).map(Self::Reveal),
-            Some("rename") => who(i).and_then(|n| who(i).map(|name| Self::Rename(n, name))),
-            Some("follow") => who(i).and_then(|n| match i.word() {
-                Some("on") => Some(Self::Follow(n, true)),
-                Some("off") => Some(Self::Follow(n, false)),
+            Some("hide") => Some(Self::Hide(who(i))),
+            Some("reveal") => Some(Self::Reveal(who(i))),
+            // (one word is the new name of the stand-in last made or named)
+            Some("rename") => who(i).map(|first| match who(i) {
+                Some(name) => Self::Rename(Some(first), name),
+                None => Self::Rename(None, first),
+            }),
+            Some("follow") => who(i).and_then(|first| match (first.as_str(), i.word()) {
+                ("on", None) => Some(Self::Follow(None, true)),
+                ("off", None) => Some(Self::Follow(None, false)),
+                (_, Some("on")) => Some(Self::Follow(Some(first), true)),
+                (_, Some("off")) => Some(Self::Follow(Some(first), false)),
                 _ => None,
             }),
             Some("list") => match i.word() {
@@ -593,20 +616,39 @@ mod tests {
         for (text, want) in [
             ("/standin new", S::New { follow: false }),
             ("/standin new follow", S::New { follow: true }),
-            ("/standin adopt 3", S::Adopt("3".into())),
+            ("/standin adopt 3", S::Adopt(Some("3".into()))),
+            ("/standin adopt", S::Adopt(None)),
             ("/standin release", S::Release),
-            ("/standin delete Rose", S::Delete("Rose".into())),
-            ("/standin remove 2", S::Delete("2".into())),
-            ("/standin hide Rose", S::Hide("Rose".into())),
-            ("/standin reveal 2", S::Reveal("2".into())),
-            ("/standin rename 2 Rose", S::Rename("2".into(), "Rose".into())),
-            ("/standin follow 2 on", S::Follow("2".into(), true)),
-            ("/standin follow Rose off", S::Follow("Rose".into(), false)),
+            ("/standin delete Rose", S::Delete(Some("Rose".into()))),
+            ("/standin delete", S::Delete(None)),
+            ("/standin remove 2", S::Delete(Some("2".into()))),
+            ("/standin hide Rose", S::Hide(Some("Rose".into()))),
+            ("/standin reveal 2", S::Reveal(Some("2".into()))),
+            ("/standin rename 2 Rose", S::Rename(Some("2".into()), "Rose".into())),
+            ("/standin rename Rose", S::Rename(None, "Rose".into())),
+            ("/standin follow 2 on", S::Follow(Some("2".into()), true)),
+            ("/standin follow Rose off", S::Follow(Some("Rose".into()), false)),
+            ("/standin follow on", S::Follow(None, true)),
+            (
+                "/standin new; rename Erica; adopt",
+                S::Chain(vec![S::New { follow: false }, S::Rename(None, "Erica".into()), S::Adopt(None)]),
+            ),
+            (
+                "/standin new follow;rename 4 Erica ; ; hide",
+                S::Chain(vec![
+                    S::New { follow: true },
+                    S::Rename(Some("4".into()), "Erica".into()),
+                    S::Hide(None),
+                ]),
+            ),
+            ("/standin ;", S::Usage),
             ("/standin list", S::List { all: false }),
             ("/standin list all", S::List { all: true }),
-            ("/standin delete agni/Aurora Plaza/Rose", S::Delete("agni/Aurora Plaza/Rose".into())),
+            (
+                "/standin delete agni/Aurora Plaza/Rose",
+                S::Delete(Some("agni/Aurora Plaza/Rose".into())),
+            ),
             ("/standin", S::Usage),
-            ("/standin rename 2", S::Usage),
             ("/standin new later", S::Usage),
         ] {
             assert_eq!(cmd(text), Some(Command::StandIn(want)), "{text}");

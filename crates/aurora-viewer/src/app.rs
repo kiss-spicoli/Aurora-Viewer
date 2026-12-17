@@ -12925,8 +12925,9 @@ impl App {
             );
             if self.world.adopted_standin().is_some() {
                 // no simulator moves a stand-in
-                let floor = self.standin_floor(self.world.agent.position, 0.5);
-                self.world.drive_standin(&self.input, ml, floor, dt, self.settings.automatic_land);
+                let floor = self.adopted_floor();
+                let input = self.standin_drive_input();
+                self.world.drive_standin(&input, ml, floor, dt, self.settings.automatic_land);
             } else if self.demo && self.demo_link_cfg.is_some() {
                 // offline through a simulated link, as on a grid
                 self.drive_demo_link(ml, dt);
