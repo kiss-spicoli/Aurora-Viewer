@@ -229,6 +229,28 @@ pub fn set_reference(s: &mut Settings, on: bool) {
     }
 }
 
+/// Load the shared environment over the Reference: the Reference's values
+/// are written (the person's are held, as for the toggle), then the sky
+/// comes from the server and the day cycle from time of day 0 (the caller
+/// also sends `EnvAction::Shared`, which acts on the world). The weather and
+/// the sea are left as they are, with the weather switched off so the
+/// server's shows; the person's own come back with `set_reference(false)`.
+/// There is no undo of the load itself.
+pub fn load_shared(s: &mut Settings) {
+    let (weather, sea) = (s.weather.clone(), s.sea.clone());
+    if reference_on(s) {
+        // already on: start again from the Reference, not from what was tuned
+        write(s, &reference());
+    } else {
+        set_reference(s, true);
+    }
+    s.weather = weather;
+    s.sea = sea;
+    s.reference_sky = false;
+    s.time_of_day = 0;
+    s.weather.enabled = false;
+}
+
 /// Keep the look shown as `name` (a known name is replaced).
 pub fn save(s: &mut Settings, name: &str) {
     let name = name.trim();
@@ -331,6 +353,47 @@ mod tests {
         let (sky, water) = reference_environment();
         let env = crate::world::env::Environment::from_eep(&sky, &water, glam::Vec2::ZERO, 128.0);
         assert!(!env.sky.classic && !env.sky.no_post);
+    }
+
+    #[test]
+    fn loading_the_shared_environment_starts_from_the_reference() {
+        let mut s = Settings {
+            reference_sky: true,
+            time_of_day: 3,
+            sun_gain: 1.7,
+            ..Default::default()
+        };
+        s.weather.enabled = true;
+        s.weather.amount = 0.6;
+        let mine = (s.weather.clone(), s.sea.clone());
+        load_shared(&mut s);
+        assert!(reference_on(&s));
+        assert_eq!(s.sun_gain, 1.0);
+        assert!(!s.reference_sky);
+        assert_eq!(s.time_of_day, 0);
+        // the weather keeps its values but is off; the sea is untouched
+        assert!(!s.weather.enabled);
+        assert_eq!(s.weather.amount, 0.6);
+        assert_eq!(s.sea, mine.1);
+        // the toggle gives the person's own back, the weather included
+        set_reference(&mut s, false);
+        assert_eq!((s.sun_gain, s.reference_sky, s.time_of_day), (1.7, true, 3));
+        assert!(s.weather.enabled);
+        assert_eq!(s.weather.amount, mine.0.amount);
+    }
+
+    #[test]
+    fn a_second_shared_load_drops_the_tuning_but_not_the_persons_values() {
+        let mut s = Settings {
+            sun_gain: 1.7,
+            ..Default::default()
+        };
+        load_shared(&mut s);
+        s.sun_gain = 2.5;
+        load_shared(&mut s);
+        assert_eq!(s.sun_gain, 1.0);
+        set_reference(&mut s, false);
+        assert_eq!(s.sun_gain, 1.7);
     }
 
     #[test]
