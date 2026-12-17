@@ -229,6 +229,45 @@ pub fn set_reference(s: &mut Settings, on: bool) {
     }
 }
 
+/// What a look load replaced: the values then shown and, when the Reference
+/// was on, the person's own values held under it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LookUndo {
+    values: Map<String, Value>,
+    held: Option<Box<Map<String, Value>>>,
+}
+
+/// The look shown now, without what the photo quality, the draw distance
+/// stepping or Autotune hold over it; a Reference's tuning stays.
+fn shown(s: &Settings) -> LookUndo {
+    let mut copy = s.clone();
+    copy.look_undo = None;
+    let held = copy.look_held.take();
+    let values = read(&copy.to_saved());
+    LookUndo { values, held }
+}
+
+/// Keep what is shown, before a load replaces it.
+fn keep_for_undo(s: &mut Settings) {
+    s.look_undo = Some(Box::new(shown(s)));
+}
+
+/// Put back what the last load replaced, and keep what is shown now, so
+/// that a second call goes forward again. False with nothing kept.
+pub fn undo_load(s: &mut Settings) -> bool {
+    let Some(before) = s.look_undo.take() else {
+        return false;
+    };
+    let now = shown(s);
+    s.photo_held = None;
+    s.draw_stepping = None;
+    s.autotune_hold = None;
+    write(s, &before.values);
+    s.look_held = before.held;
+    s.look_undo = Some(Box::new(now));
+    true
+}
+
 /// Load the shared environment over the Reference: the Reference's values
 /// are written (the person's are held, as for the toggle), then the sky
 /// comes from the server and the day cycle from time of day 0 (the caller
@@ -237,6 +276,7 @@ pub fn set_reference(s: &mut Settings, on: bool) {
 /// server's shows; the person's own come back with `set_reference(false)`.
 /// There is no undo of the load itself.
 pub fn load_shared(s: &mut Settings) {
+    keep_for_undo(s);
     let (weather, sea) = (s.weather.clone(), s.sea.clone());
     if reference_on(s) {
         // already on: start again from the Reference, not from what was tuned
@@ -266,6 +306,7 @@ pub fn apply(s: &mut Settings, name: &str) {
     let Some(look) = s.looks.get(name).cloned() else {
         return;
     };
+    keep_for_undo(s);
     set_reference(s, false);
     s.photo_held = None;
     s.draw_stepping = None;
@@ -394,6 +435,65 @@ mod tests {
         assert_eq!(s.sun_gain, 1.0);
         set_reference(&mut s, false);
         assert_eq!(s.sun_gain, 1.7);
+    }
+
+    #[test]
+    fn undoing_a_load_gives_back_what_was_shown_and_redoes() {
+        let mut s = Settings {
+            sun_gain: 1.7,
+            ..Default::default()
+        };
+        s.camera.fov = 0.8;
+        assert!(!undo_load(&mut s));
+        load_shared(&mut s);
+        s.sun_gain = 2.5;
+        assert!(undo_load(&mut s));
+        assert!(!reference_on(&s));
+        assert_eq!((s.sun_gain, s.camera.fov), (1.7, 0.8));
+        // again: forward to the loaded look, with the tuning
+        assert!(undo_load(&mut s));
+        assert!(reference_on(&s));
+        assert_eq!(s.sun_gain, 2.5);
+        // and the toggle still gives the person's own values back
+        set_reference(&mut s, false);
+        assert_eq!(s.sun_gain, 1.7);
+    }
+
+    #[test]
+    fn a_load_over_the_reference_undoes_to_the_reference_and_its_tuning() {
+        let mut s = Settings {
+            exposure: 0.7,
+            ..Default::default()
+        };
+        set_reference(&mut s, true);
+        s.sun_gain = 2.0;
+        save(&mut s, "Mine");
+        apply(&mut s, "Mine");
+        assert!(!reference_on(&s));
+        assert!(undo_load(&mut s));
+        assert!(reference_on(&s));
+        assert_eq!(s.sun_gain, 2.0);
+        set_reference(&mut s, false);
+        assert_eq!(s.exposure, 0.7);
+    }
+
+    #[test]
+    fn a_second_load_replaces_the_kept_look() {
+        let mut s = Settings::default();
+        s.sun_gain = 1.2;
+        apply_named(&mut s, "A", 1.4);
+        apply_named(&mut s, "B", 1.6);
+        // the look before the second load (A's own 1.4 was tuned to 1.6 first)
+        assert!(undo_load(&mut s));
+        assert_eq!(s.sun_gain, 1.6);
+        assert!(undo_load(&mut s));
+        assert_eq!(s.sun_gain, 1.6);
+    }
+
+    fn apply_named(s: &mut Settings, name: &str, sun: f32) {
+        s.sun_gain = sun;
+        save(s, name);
+        apply(s, name);
     }
 
     #[test]

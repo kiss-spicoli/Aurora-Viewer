@@ -1883,6 +1883,9 @@ pub struct Settings {
     /// The user's look while the reference look is on; never saved.
     #[serde(skip)]
     pub look_held: Option<Box<serde_json::Map<String, serde_json::Value>>>,
+    /// What the last look load replaced, for one undo; never saved.
+    #[serde(skip)]
+    pub look_undo: Option<Box<crate::looks::LookUndo>>,
     /// About Land as Firestorm's nine tabs (`ui/land`) instead of the
     /// overview and the settings grouped by intent (`ui/land/aurora`).
     pub classic_about_land: bool,
@@ -3310,6 +3313,7 @@ impl Default for Settings {
             reference_sky: false,
             looks: Default::default(),
             look_held: None,
+            look_undo: None,
             classic_about_land: false,
             classic_search: false,
             classic_region_estate: false,
