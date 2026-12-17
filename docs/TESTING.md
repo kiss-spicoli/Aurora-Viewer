@@ -5911,11 +5911,17 @@ both open states and the selection count. Capture at frame 620.
   (`set draw_distance 96`), cleaned as a loaded file is; `capture <file.png>`
   takes a picture 30 frames later; `quit` closes the viewer. Nothing is
   written to `settings.json` while it is on. `look reference on|off` switches
-  the Reference look, `look shared` loads the shared environment over the Reference, `look undo` puts back what the last load replaced (again: forward),
-  `look apply <name>` loads a saved look (the demo's
-  settings are not saved, so a look is one the run has no way to save yet).
-  The sky and water still come from `AURORA_DEMO_SKY` and
-  `AURORA_DEMO_WATER_EEP`.
+  the Reference look, `look shared` loads the shared environment over it,
+  `look undo` puts back what the last load replaced (again: forward) and
+  `look apply <name>` loads a saved look. `sky <field> <json>` sets one
+  control of Personal Lighting on the shown sky, which becomes a fixed local
+  one as when that window opens: `ambient`, `sunlight`, `blue_horizon`,
+  `blue_density`, `cloud_color` (`[r,g,b]`), `haze_horizon`, `haze_density`,
+  `cloud_shadow`, `cloud_scale`, `gamma`, `sun_scale`, `star_brightness`,
+  `probe_ambiance` (a number; it ends a classic sky), `sun_azimuth`,
+  `sun_elevation`, `moon_azimuth`, `moon_elevation` (degrees),
+  `glare_sharpness`, `glow_size` (the sliders' values). Water still comes
+  from `AURORA_DEMO_WATER_EEP`.
 - **`AURORA_DEMO_SKY_FLAGS=<flags>|none`**: the settings flags of the EEP
   day `AURORA_DEMO_SKY` gives the region (0 by default): 1 no copy, 2 no
   modify, 4 no transfer, 8 no save, added up; `none` leaves the `flags` key
