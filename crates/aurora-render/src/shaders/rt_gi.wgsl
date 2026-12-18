@@ -228,6 +228,19 @@ const DIAG_OPEN_PROBES: u32 = 12u;
 // of its surface's around (rt_denoise.wgsl `cs_atrous_shares` pools
 // nothing): to compare the image and the cost.
 const DIAG_SKY_ALONE: u32 = 13u;
+// A view: the reflection's share as the shading reads it, in the indirect
+// light's place (`cs_gi_filter`), its square root, so that small shares and
+// their differences show.
+const DIAG_VIEW_OPEN: u32 = 14u;
+// A trial: a pixel with no history of the reflection's share takes it from
+// the nearest settled pixels of its face (`open_donor`), not from its own
+// rays of this frame.
+const DIAG_OPEN_FILL: u32 = 15u;
+// (the least frames a donor's share averages, and the rings looked through,
+// each `DONOR_STEP` traced pixels further out)
+const DONOR_FRAMES: f32 = 8.0;
+const DONOR_RINGS: i32 = 8;
+const DONOR_STEP: i32 = 3;
 
 fn diag() -> u32 {
     return u32(params.grid.w + 0.5);
@@ -1738,6 +1751,43 @@ fn sky_held(q: vec2<i32>, exact: vec2<f32>, pixel: vec2<i32>, back: Back, dist: 
         && dot(unpack_normal(was.xy), n) >= 0.9;
 }
 
+// `DIAG_OPEN_FILL`'s: the reflection's share last frame's settled pixels of
+// the face at `pixel` held, those of the nearest ring around its place that
+// has any (x), and how many they were (y, 0: none).
+fn open_donor(pixel: vec2<i32>, back: Back, world: vec3<f32>, dist: f32, flat: vec3<f32>, n: vec3<f32>) -> vec2<f32> {
+    if (params.mode.w < 0.5 || back.at.x < 0.0) {
+        return vec2<f32>(0.0);
+    }
+    let c = (back.at - vec2<f32>(0.5)) * params.grid.y;
+    let exact = c + params.jitter_back.xy * params.grid.y;
+    let mid = vec2<i32>(floor(c + vec2<f32>(0.5)));
+    let last = vec2<i32>(params.half.xy) - vec2<i32>(1);
+    let height = dot(world - params.camera.xyz, flat);
+    for (var ring = 1; ring <= DONOR_RINGS; ring++) {
+        var sum = 0.0;
+        var donors = 0.0;
+        for (var y = -1; y <= 1; y++) {
+            for (var x = -1; x <= 1; x++) {
+                let q = mid + vec2<i32>(x, y) * (ring * DONOR_STEP);
+                if ((x == 0 && y == 0) || any(q < vec2<i32>(0)) || any(q > last)
+                    || !sky_held(q, exact, pixel, back, dist, height, flat, n)) {
+                    continue;
+                }
+                let kept_there = textureLoad(prev_sky, q, 0).g;
+                if (floor(kept_there) < DONOR_FRAMES) {
+                    continue;
+                }
+                sum += fract(kept_there) / SKY_PACK;
+                donors += 1.0;
+            }
+        }
+        if (donors > 0.0) {
+            return vec2<f32>(sum / donors, donors);
+        }
+    }
+    return vec2<f32>(0.0);
+}
+
 // Last frame's shares of the face at `pixel` (`back`, `world` at `dist`
 // from the eye, the triangle's normal `flat`, the shading's `n`): those of
 // the four traced pixels the face was between, each as near as it is, of
@@ -2084,6 +2134,14 @@ fn gi_sky_pixel(id: vec3<u32>, group: vec2<u32>) -> u32 {
                 sky.y = mix(past.open, open, f32(rays) / open_count);
                 kept_now.y = pack_sky(sky.y, open_count);
                 rays_of.y = select(open_count, 0.0, truth);
+                if (view == DIAG_OPEN_FILL && past.open_count < 0.5) {
+                    let donor = open_donor(pixel, back, pos, dist, flat, n);
+                    if (donor.y > 0.0) {
+                        sky.y = donor.x;
+                        kept_now.y = pack_sky(donor.x, open_most);
+                        rays_of.y = open_most;
+                    }
+                }
             }
             frames = min(count / max(params.half.w, SKY_FRAMES), 1.0);
             moved = select(0.0, 1.0, back.moving);
@@ -2221,7 +2279,11 @@ fn cs_gi_filter(
     let sky = shares.x;
     let view = diag();
     // (`DIAG_VIEW_SHARES` keeps something else in the traced pixels)
-    textureStore(out_open, pixel, vec4<f32>(select(shares.y, 1.0, view == DIAG_VIEW_SHARES)));
+    textureStore(out_open, pixel, vec4<f32>(select(shares.y, 1.0, view == DIAG_VIEW_SHARES || view == DIAG_VIEW_OPEN)));
+    if (view == DIAG_VIEW_OPEN) {
+        textureStore(out_gi, pixel, vec4<f32>(vec3<f32>(sqrt(clamp(shares.y, 0.0, 1.0))), 0.0));
+        return;
+    }
     if (view == DIAG_VIEW_SHARES) {
         // (the traced pixel of this one's block, unfiltered: a share has
         // hard edges, which are what is looked for)

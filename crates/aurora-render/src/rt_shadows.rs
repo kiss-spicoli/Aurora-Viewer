@@ -4015,6 +4015,8 @@ fn gi_diag_named(name: &str) -> Option<u32> {
         "skysplit" => Some(11),
         "openprobes" => Some(12),
         "skyalone" => Some(13),
+        "openview" => Some(14),
+        "openfill" => Some(15),
         _ => None,
     }
 }
@@ -4033,6 +4035,8 @@ fn gi_diag_name(v: u32) -> &'static str {
         11 => return "the sky's share: the viewer's on the left, each pixel's own rays summed on the right",
         12 => return "the reflection's share from the probes alone",
         13 => return "the sky's and the reflection's shares of each pixel's own rays, not pooled",
+        14 => return "view of the reflection's share",
+        15 => return "trial: a new pixel borrows the reflection's share of settled pixels of its face",
         _ => {}
     }
     let v = v as usize;
@@ -9712,6 +9716,7 @@ mod tests {
         );
         assert_eq!([gi_diag_named("skyreference"), gi_diag_named("skysplit")], [Some(10), Some(11)]);
         assert_eq!(gi_diag_named("openprobes"), Some(12));
+        assert_eq!([gi_diag_named("openview"), gi_diag_named("openfill")], [Some(14), Some(15)]);
         let view = |s: u64| gi_view_turn(std::time::Duration::from_secs(s), std::time::Duration::from_secs(6));
         assert_eq!([view(0), view(5), view(6), view(12), view(18)], [5, 5, 6, 7, 5]);
         assert_eq!(
