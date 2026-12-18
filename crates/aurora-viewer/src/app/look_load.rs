@@ -29,7 +29,9 @@ impl App {
         let before = self.world.eep.aside();
         let sky = crate::looks::kept_sky(&self.settings, name);
         crate::looks::apply(&mut self.settings, name);
+        let held = self.world.rlva.has("setenv") || self.world.rlva.has("setsphere");
         if let Some(sky) = sky
+            && !held
             && self.world.eep.apply_look_sky(sky)
         {
             // the stored sky replaces the time of day preset
