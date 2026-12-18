@@ -1153,6 +1153,16 @@ fn halton(i: u64, base: u64) -> f32 {
     r - 0.5
 }
 
+/// The sub-pixel offset of phase `i` of the TAA's jitter (pixels, x and y
+/// up). A photo's tile has none: each tile is one frame whose history was
+/// reset, drawn with whatever phase its frame fell on, so the tiles of one
+/// photo differed in their sharpness and were shifted from each other by up
+/// to a pixel at the seams. Unjittered, every tile samples the same pixel
+/// centres; the photo quality's supersampling smooths its edges instead.
+fn taa_phase(i: u64, photo_tile: bool) -> (f32, f32) {
+    if photo_tile { (0.0, 0.0) } else { (halton(i, 2), halton(i, 3)) }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum RenderError {
     #[error("no compatible Vulkan adapter found: {0}")]
@@ -3015,6 +3025,13 @@ pub(crate) struct Backend {
     refl_buffers: [wgpu::Buffer; 10],
     hud_depth: Option<(u32, u32, wgpu::TextureView)>,
     probes: crate::probes::Probes,
+    /// Probe slots the video memory refused (`make_probes`): `probes` keeps
+    /// the set made before, and these are asked again once an extra may be
+    /// made.
+    probes_wanted: Option<u32>,
+    /// The video memory refused the shadow atlas the settings ask for: the
+    /// one made before is drawn in until it can be made (`make_shadows`).
+    shadows_refused: bool,
     /// Faces (bit per face) of the probe being captured that have their
     /// irradiance capture: all six, its irradiance comes from it.
     probe_irr_faces: u8,
@@ -4996,6 +5013,11 @@ impl Backend {
         let changed = if look.tier == FogTier::Height {
             fog.release_targets()
         } else if !self.oom.extras_ready(Instant::now()) {
+            // (a volume of another quality is still drawn; none is gone
+            // without)
+            if fog.volume().is_none() {
+                self.oom.went_without();
+            }
             false
         } else {
             let (made, refused) = crate::gpu_alloc::scoped(&self.device, || fog.ensure_targets(&self.device, look.quality));
@@ -5042,7 +5064,7 @@ impl Backend {
         // the pipelines first, made by a thread: no lights until they are
         // there (again after a refusal, once the memory allows)
         let mut pipelines = None;
-        if !had && self.oom.extras_ready(Instant::now()) {
+        if !had && self.oom.extra_due(Instant::now()) {
             use std::sync::mpsc::TryRecvError;
             let making = self
                 .aurora_making
@@ -5393,7 +5415,7 @@ fn extra<T>(
     what: &str,
     make: impl FnOnce(&wgpu::Device) -> T,
 ) -> Option<T> {
-    if !oom.extras_ready(Instant::now()) {
+    if !oom.extra_due(Instant::now()) {
         return None;
     }
     let (made, refused) = crate::gpu_alloc::scoped(device, || make(device));
@@ -5423,7 +5445,7 @@ fn cloud_targets(
     if clouds.has_targets(size, still) {
         return true;
     }
-    if !oom.extras_ready(Instant::now()) {
+    if !oom.extra_due(Instant::now()) {
         return false;
     }
     let (_, refused) = crate::gpu_alloc::scoped(device, || clouds.ensure_targets(device, size, still));
@@ -5456,7 +5478,7 @@ fn motion_blur_targets(
     if b.has_targets(size) {
         return true;
     }
-    if !oom.extras_ready(Instant::now()) {
+    if !oom.extra_due(Instant::now()) {
         return false;
     }
     let (_, refused) = crate::gpu_alloc::scoped(device, || b.ensure_targets(device, size, HDR_FORMAT, post));
@@ -5483,7 +5505,7 @@ fn shutter_target(
     if a.has_target(size) {
         return true;
     }
-    if !oom.extras_ready(Instant::now()) {
+    if !oom.extra_due(Instant::now()) {
         return false;
     }
     let (_, refused) = crate::gpu_alloc::scoped(device, || a.ensure_target(device, size));
@@ -5508,7 +5530,7 @@ fn dof_targets(
     if d.has_targets(size) {
         return true;
     }
-    if !oom.extras_ready(Instant::now()) {
+    if !oom.extra_due(Instant::now()) {
         return false;
     }
     let (_, refused) = crate::gpu_alloc::scoped(device, || d.ensure_targets(device, size, HDR_FORMAT, post));
@@ -5534,7 +5556,7 @@ fn shafts_targets(
     if s.has_targets(size) {
         return true;
     }
-    if !oom.extras_ready(Instant::now()) {
+    if !oom.extra_due(Instant::now()) {
         return false;
     }
     let (_, refused) = crate::gpu_alloc::scoped(device, || s.ensure_targets(device, size, HDR_FORMAT, post));
@@ -6365,8 +6387,9 @@ impl Backend {
     }
 
     /// The settings a frame asks for. Until the start is over, applied in
-    /// an error scope: the shadow atlas and the probes they make again
-    /// belong to the start, and a refused one is remade with the rest.
+    /// an error scope: what they make again belongs to the start, and a
+    /// refused one is remade with the rest (the shadow atlas and the probes
+    /// keep the set made before instead, `make_shadows`, `make_probes`).
     fn apply_frame_settings(&mut self, settings: RenderSettings) {
         if self.seed.is_none() {
             self.apply_settings(settings);
@@ -7553,6 +7576,8 @@ impl Backend {
             capture_open: crate::dlss::CaptureOpen::default(),
             capture_ended: None,
             settings_applied: false,
+            probes_wanted: None,
+            shadows_refused: false,
             shader_paths,
             path_use: PathUse::new(shader_paths, Instant::now(), keep_all),
             gbuf_pipelines,
@@ -10702,6 +10727,103 @@ impl Backend {
     /// `rebuild_bind_groups` outside the render targets' remake, checked: it
     /// remakes the TAA history, which a full video memory can refuse; then
     /// the interface alone until the next try makes every target again.
+    /// The reflection probes for `slots` (`Probes::new`), in an error scope.
+    /// Refused by a full card, the set made before stays (valid, of its
+    /// own slot count) and `slots` is asked again once an extra may be
+    /// made (`render_view`). Made unscoped, a refusal after the start left
+    /// an invalid probe array bound to every frame: each frame's bind groups
+    /// were refused and the world stayed black for the session, the memory
+    /// freed or not (#3016 covers the start only). True when made.
+    fn make_probes(&mut self, slots: u32) -> bool {
+        let device = self.device.clone();
+        let (probes, refused) = crate::gpu_alloc::scoped(&device, || crate::probes::Probes::new(&device, slots));
+        let now = Instant::now();
+        if refused && !self.lost.get() {
+            if self.oom.extra(true, now) {
+                log::warn!(
+                    "reflection probes: {slots} slot(s) refused by the video memory, the {} made before kept until they can be made",
+                    self.probes.slots
+                );
+            }
+            self.probes_wanted = Some(slots);
+            return false;
+        }
+        if self.probes_wanted.take().is_some() {
+            self.oom.extra(false, now);
+            log::info!("reflection probes: {slots} slot(s) made after a refusal");
+        }
+        self.probes = probes;
+        true
+    }
+
+    /// The shadow atlas and the merge's scratch map for `s`, where they
+    /// differ from those made, in an error scope. Refused by a full card,
+    /// the set made before stays (valid, of its own size and maps) and is
+    /// asked again once an extra may be made (`render_view`). Made unscoped,
+    /// a refusal after the start left an invalid atlas in every frame group:
+    /// the world stayed black, and each remake of the render targets was
+    /// refused for it, until another change of the shadows made a new one.
+    /// True when made: the groups reading the atlas are then to be remade.
+    fn make_shadows(&mut self, s: &RenderSettings) -> bool {
+        // the atlas is two tiles wide
+        // (off, only the weather's shelter map is drawn in it)
+        let asked = if s.shadow_resolution == 0 {
+            s.shelter_resolution
+        } else {
+            s.shadow_resolution
+        };
+        let max_dimension = self.device.limits().max_texture_dimension_2d;
+        let res = asked.clamp(512, 8192).min(max_dimension / 2);
+        let count = crate::projector_shadows::effective_limit(res, s.projector_shadow_limit, max_dimension);
+        if !((asked > 0 && res != self.shadow_size) || count != self.shadow_count) {
+            // (back to the atlas made: nothing left to ask for)
+            self.shadows_refused = false;
+            return false;
+        }
+        // one more map for the rain's shelter where it fits: free up to
+        // three projectors (the fourth tile), a row at 4, 8 and 12
+        let shelter = crate::projector_shadows::shelter_slot(res, count, max_dimension);
+        let maps = crate::projector_shadows::atlas_maps(count, shelter);
+        let (width, height) = crate::projector_shadows::atlas_size(res, maps);
+        let device = self.device.clone();
+        let merge = &self.shadow_merge;
+        let ((view, for_merge), refused) = crate::gpu_alloc::scoped(&device, || {
+            let view = Self::make_shadow_atlas(&device, res, maps);
+            let for_merge = merge.for_atlas(&device, &view, res, SHADOW_FORMAT);
+            (view, for_merge)
+        });
+        let now = Instant::now();
+        if refused && !self.lost.get() {
+            if self.oom.extra(true, now) {
+                log::warn!(
+                    "shadow atlas: {width}x{height} refused by the video memory, the {}x{} made before kept until it can be made",
+                    self.shadow_dims.0,
+                    self.shadow_dims.1
+                );
+            }
+            self.shadows_refused = true;
+            return false;
+        }
+        if std::mem::take(&mut self.shadows_refused) {
+            self.oom.extra(false, now);
+            log::info!("shadow atlas: made after a refusal");
+        }
+        self.shadow_view = view;
+        self.shadow_dims = (width, height);
+        self.shadow_size = res;
+        self.shadow_count = count;
+        self.shelter_slot = shelter;
+        self.shelter_drawn = None;
+        self.shadow_merge.atlas_changed(for_merge);
+        log::info!(
+            "projector shadow budget: requested {}, effective {count}, shelter map {shelter}, map {} px, atlas {width}x{height} ({} MiB)",
+            s.projector_shadow_limit,
+            res / 2,
+            u64::from(width) * u64::from(height) * 4 / (1024 * 1024)
+        );
+        true
+    }
+
     fn rebuild_bind_groups_checked(&mut self, what: &str) {
         let device = self.device.clone();
         let (_, refused) = crate::gpu_alloc::scoped(&device, || self.rebuild_bind_groups());
@@ -11788,46 +11910,19 @@ impl Backend {
             self.impostors.set_pipelines(impostors);
         }
         let slots = crate::probes::Probes::fitted_slots(&self.device, s.probe_slots);
-        let probes_dirty = slots != self.probes.slots;
-        if probes_dirty {
-            self.probes = crate::probes::Probes::new(&self.device, slots);
-        }
-        // the atlas is two tiles wide
-        // (off, only the weather's shelter map is drawn in it)
-        let asked = if s.shadow_resolution == 0 {
-            s.shelter_resolution
+        let probes_dirty = if slots == self.probes.slots {
+            // (back to the set made: nothing left to ask for)
+            self.probes_wanted = None;
+            false
         } else {
-            s.shadow_resolution
+            self.make_probes(slots)
         };
-        let res = asked.clamp(512, 8192).min(self.device.limits().max_texture_dimension_2d / 2);
-        let max_dimension = self.device.limits().max_texture_dimension_2d;
-        let count = crate::projector_shadows::effective_limit(res, s.projector_shadow_limit, max_dimension);
-        let shadows_dirty = (asked > 0 && res != self.shadow_size) || count != self.shadow_count;
+        let shadows_made = self.make_shadows(&s);
         // (the soft shadows' mask reads the atlas)
-        targets_dirty |= shadows_dirty && self.targets.soft.is_some();
+        targets_dirty |= shadows_made && self.targets.soft.is_some();
         // (`AURORA_SOFT_SHADOWS=1|alt` asks for the mask whatever the setting;
         // the sun's shadows turned on or off make or free it)
         targets_dirty |= self.targets.soft.is_none() == soft_wanted(&s);
-        if shadows_dirty {
-            // one more map for the rain's shelter where it fits: free up to
-            // three projectors (the fourth tile), a row at 4, 8 and 12
-            let shelter = crate::projector_shadows::shelter_slot(res, count, max_dimension);
-            let maps = crate::projector_shadows::atlas_maps(count, shelter);
-            self.shadow_view = Self::make_shadow_atlas(&self.device, res, maps);
-            self.shadow_dims = crate::projector_shadows::atlas_size(res, maps);
-            self.shadow_size = res;
-            self.shadow_count = count;
-            self.shelter_slot = shelter;
-            self.shelter_drawn = None;
-            let (width, height) = crate::projector_shadows::atlas_size(res, maps);
-            log::info!(
-                "projector shadow budget: requested {}, effective {count}, shelter map {shelter}, map {} px, atlas {width}x{height} ({} MiB)",
-                s.projector_shadow_limit,
-                res / 2,
-                u64::from(width) * u64::from(height) * 4 / (1024 * 1024)
-            );
-            self.shadow_merge.atlas_changed(&self.device, &self.shadow_view, res, SHADOW_FORMAT);
-        }
         // (the model alone makes only the DLSS feature again, below: the
         // sizes and the targets do not change with it)
         let model_changed = (s.dlss_model, s.dlss_rr_model) != (self.settings.dlss_model, self.settings.dlss_rr_model);
@@ -11863,7 +11958,7 @@ impl Backend {
         }
         if targets_dirty {
             self.rebuild_targets();
-        } else if shadows_dirty || probes_dirty {
+        } else if shadows_made || probes_dirty {
             self.rebuild_bind_groups_checked("TAA history after a shadow or probe change");
         }
         // another Ray Reconstruction model asks Streamline again after a refusal
@@ -13449,6 +13544,8 @@ impl Backend {
             self.lost.poll(&self.device);
         }
         let films = self.film_reads.answers();
+        // (taken every frame: it says this frame's extras only)
+        let went_without = self.oom.take_went_without(Instant::now());
         FrameResult {
             index,
             stats,
@@ -13459,6 +13556,7 @@ impl Backend {
             cull: self.cull.last,
             captured,
             snapshot,
+            went_without,
             equirect: None,
             histogram: self.histogram.take(),
             thumbnails: self.thumbnails.take(),
@@ -14243,7 +14341,8 @@ impl Backend {
             // settings make the full atlas again before the remake)
             self.shadow_view = Self::make_shadow_atlas(&device, 512, 0);
             self.shadow_dims = crate::projector_shadows::atlas_size(512, 0);
-            self.shadow_merge.atlas_changed(&device, &self.shadow_view, 512, SHADOW_FORMAT);
+            let for_merge = self.shadow_merge.for_atlas(&device, &self.shadow_view, 512, SHADOW_FORMAT);
+            self.shadow_merge.atlas_changed(for_merge);
             let _ = self.make_targets_now(false, Some((1, 1)));
         });
     }
@@ -14253,6 +14352,25 @@ impl Backend {
         // can be refused, like the window's)
         if self.remake && self.oom.targets_due(Instant::now()) {
             self.remake_refused(&packet.scene, packet.settings);
+        }
+        // a shadow atlas the memory refused, asked again (`make_shadows`)
+        if self.shadows_refused && !self.remake && self.oom.extras_ready(Instant::now()) {
+            let settings = self.settings;
+            if self.make_shadows(&settings) {
+                if self.targets.soft.is_some() {
+                    self.rebuild_targets();
+                } else {
+                    self.rebuild_bind_groups_checked("TAA history after a shadow or probe change");
+                }
+            }
+        }
+        // probes the memory refused, asked again (`make_probes`)
+        if let Some(slots) = self.probes_wanted
+            && !self.remake
+            && self.oom.extras_ready(Instant::now())
+            && self.make_probes(slots)
+        {
+            self.rebuild_bind_groups_checked("TAA history after a shadow or probe change");
         }
         self.prepare_aurora(&packet.params);
         let FramePacket {
@@ -15179,12 +15297,13 @@ impl Backend {
             let rr_on = taa.dlss.as_ref().is_some_and(|(dlss, _)| dlss.rr_on());
             let period = if rr_on { period.max(32) } else { period };
             let i = (self.frame_index % period) + 1;
-            self.taa_jitter = glam::Vec2::new(halton(i, 2), -halton(i, 3));
-            let jx = halton(i, 2) * 2.0 / world_size.0 as f32;
-            let jy = halton(i, 3) * 2.0 / world_size.1 as f32;
+            let (hx, hy) = taa_phase(i, f.photo_tile != Mat4::IDENTITY);
+            self.taa_jitter = glam::Vec2::new(hx, -hy);
+            let jx = hx * 2.0 / world_size.0 as f32;
+            let jy = hy * 2.0 / world_size.1 as f32;
             depth_jitter = glam::Vec2::new(
-                halton(i, 2) * self.config.width as f32 / world_size.0 as f32,
-                -halton(i, 3) * self.config.height as f32 / world_size.1 as f32,
+                hx * self.config.width as f32 / world_size.0 as f32,
+                -hy * self.config.height as f32 / world_size.1 as f32,
             );
             clip_jitter = glam::Vec2::new(jx, jy);
             let mut j = f.clone();
@@ -19474,12 +19593,18 @@ impl Backend {
             RiggedBlendDepth::Layered | RiggedBlendDepth::Layers => lists.blend_depth > 0,
             _ => false,
         };
+        // Both targets are optional: refused by a full video memory, the
+        // blended faces are drawn without them (below, as with no lists) and
+        // they are asked again once an extra may be made. Taken as required,
+        // a card with no room for one hid the whole world, made every target
+        // again and asked once more, for as long as it stayed full.
         if layers_wanted && self.targets.blend_layers.is_none() {
             let size = self.targets.depth_ss_tex.size();
             let samples = self.targets.depth_msaa_tex.as_ref().map_or(1, |t| t.sample_count());
-            let (layers, refused) = crate::gpu_alloc::scoped(&self.device, || {
+            let lost = self.lost.get();
+            self.targets.blend_layers = extra(&mut self.oom, &self.device, lost, "rigged blend layers depth", |device| {
                 make_view(
-                    &self.device,
+                    device,
                     "rigged blend layers depth",
                     size.width,
                     size.height,
@@ -19488,20 +19613,16 @@ impl Backend {
                     wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_DST,
                 )
             });
-            self.targets.blend_layers = Some(layers);
-            // refused, this frame is lost; the next ones make every target
-            // again
-            first_use(&mut self.oom, "rigged blend layers depth", true, refused && !self.lost.get());
         }
         // the fronts of `RiggedBlendDepth::Exact`, made on their first use
         // (the size of the scene depth)
         if exact_mode && rg.blend.1 > 0 && self.targets.blend_exact.is_none() {
             let size = self.targets.depth_ss_tex.size();
-            let (order, refused) = crate::gpu_alloc::scoped(&self.device, || {
-                crate::blend_exact::Lists::new(&self.device, (size.width, size.height), DEPTH_FORMAT)
-            });
-            self.targets.blend_exact = order;
-            first_use(&mut self.oom, "blend order fronts", true, refused && !self.lost.get());
+            let lost = self.lost.get();
+            self.targets.blend_exact = extra(&mut self.oom, &self.device, lost, "blend order fronts", |device| {
+                crate::blend_exact::Lists::new(device, (size.width, size.height), DEPTH_FORMAT)
+            })
+            .flatten();
         }
         // their pool follows what the views take of it: larger where many
         // pixels have many layers, smaller again once they are gone. (The
@@ -20764,7 +20885,7 @@ impl Backend {
             let looks = self.looks.get_or_insert_with(|| crate::looks::Looks::new(&self.device));
             if !looks.needs_targets(format, post_size) {
                 looks.prepare(&self.device, format, post_size);
-            } else if self.oom.extras_ready(Instant::now()) {
+            } else if self.oom.extra_due(Instant::now()) {
                 let device = &self.device;
                 let (_, refused) = crate::gpu_alloc::scoped(device, || looks.prepare(device, format, post_size));
                 if first_use(&mut self.oom, "photo look", false, refused && !self.lost.get()) {
@@ -22318,6 +22439,16 @@ fn reflex_alone_logs(before: Option<u64>, now: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_tiles_of_a_photo_share_one_unjittered_phase() {
+        // the window's frames move through the sequence
+        let phases: Vec<_> = (1..=16).map(|i| taa_phase(i, false)).collect();
+        assert!(phases.windows(2).all(|p| p[0] != p[1]));
+        assert!(phases.iter().all(|&(x, y)| x.abs() <= 0.5 && y.abs() <= 0.5));
+        // a photo's tiles, whatever frame draws them, sample the pixel centres
+        assert!((1..=64).all(|i| taa_phase(i, true) == (0.0, 0.0)));
+    }
 
     /// post.wgsl `post_noise`.
     fn post_noise(x: f32, y: f32) -> f32 {
