@@ -5920,7 +5920,12 @@ both open states and the selection count. Capture at frame 620.
   `cloud_shadow`, `cloud_scale`, `gamma`, `sun_scale`, `star_brightness`,
   `probe_ambiance` (a number; it ends a classic sky), `sun_azimuth`,
   `sun_elevation`, `moon_azimuth`, `moon_elevation` (degrees),
-  `glare_sharpness`, `glow_size` (the sliders' values). `water <field> <json>`
+  `glare_sharpness`, `glow_size` (the sliders' values). Beyond that window,
+  `sky` also takes `density_multiplier`, `distance_multiplier`, `max_y`,
+  `moon_brightness`, `moon_scale`, `cloud_variance`, `moisture_level`,
+  `droplet_radius`, `ice_level` (numbers), `cloud_pos_density1`,
+  `cloud_pos_density2` (three numbers) and `cloud_scroll_rate` (`[x,y]`).
+  `water <field> <json>`
   sets one value of the shown water, which becomes a fixed local one:
   `fog_color`, `normal_scale` (`[x,y,z]`), `fog_density`,
   `underwater_fog_mod`, `fresnel_scale`, `fresnel_offset`,
