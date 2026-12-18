@@ -24360,8 +24360,14 @@ impl App {
                     }
                     self.env_ui.refresh(&ctx, &self.world.inventory);
                 }
+                let time_of_day = self.settings.time_of_day;
                 if ui::looks_window::show(&ctx, &p, &mut self.settings, &mut self.panels.looks_state, &mut self.panels.looks) {
                     self.folders.settings_changed = true;
+                }
+                // a look's time of day goes to the panels, which are written
+                // back to the settings later in the frame (as for Preferences, #742)
+                if self.settings.time_of_day != time_of_day {
+                    self.panels.time_of_day = self.settings.time_of_day;
                 }
                 let mut open = self.panels.environment;
                 let mut lighting = self.panels.personal_lighting;
