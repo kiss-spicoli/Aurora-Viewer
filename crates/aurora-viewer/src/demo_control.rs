@@ -192,6 +192,19 @@ pub fn set_sky(sky: &mut SkyFrame, field: &str, value: &serde_json::Value) -> Re
             *(if field == "glow_size" { &mut size } else { &mut focus }) = number(value)?;
             sky.glow = Vec3::new((2.0 - size) * SLIDER_SCALE_GLOW_R, 0.0, focus * SLIDER_SCALE_GLOW_B);
         }
+        // beyond the Personal Lighting window: what a described sky needs
+        "density_multiplier" => sky.density_multiplier = number(value)?,
+        "distance_multiplier" => sky.distance_multiplier = number(value)?,
+        "max_y" => sky.max_y = number(value)?,
+        "moon_brightness" => sky.moon_brightness = number(value)?,
+        "moon_scale" => sky.moon_scale = number(value)?,
+        "cloud_pos_density1" => sky.cloud_pos_density1 = colour(value)?,
+        "cloud_pos_density2" => sky.cloud_pos_density2 = colour(value)?,
+        "cloud_scroll_rate" => sky.cloud_scroll_rate = pair(value)?,
+        "cloud_variance" => sky.cloud_variance = number(value)?,
+        "moisture_level" => sky.moisture_level = number(value)?,
+        "droplet_radius" => sky.droplet_radius = number(value)?,
+        "ice_level" => sky.ice_level = number(value)?,
         _ => return Err("no such sky control".to_owned()),
     }
     Ok(())
@@ -242,6 +255,34 @@ mod tests {
         set_sky(&mut sky, "glow_size", &1.0.into()).expect("number");
         assert_eq!(sky.glow.x, SLIDER_SCALE_GLOW_R);
         assert_eq!(sky.glow.z, glow.z, "the focus stays");
+    }
+
+    #[test]
+    fn a_sky_value_beyond_the_window_is_set() {
+        let mut sky = SkyFrame::default();
+        for (field, value) in [
+            ("density_multiplier", 0.5),
+            ("distance_multiplier", 2.0),
+            ("max_y", 900.0),
+            ("moon_brightness", 0.25),
+            ("moon_scale", 1.5),
+            ("cloud_variance", 0.1),
+            ("moisture_level", 0.75),
+            ("droplet_radius", 50.0),
+            ("ice_level", 0.5),
+        ] {
+            set_sky(&mut sky, field, &value.into()).expect(field);
+        }
+        assert_eq!((sky.density_multiplier, sky.distance_multiplier, sky.max_y), (0.5, 2.0, 900.0));
+        assert_eq!((sky.moon_brightness, sky.moon_scale, sky.cloud_variance), (0.25, 1.5, 0.1));
+        assert_eq!((sky.moisture_level, sky.droplet_radius, sky.ice_level), (0.75, 50.0, 0.5));
+        for field in ["cloud_pos_density1", "cloud_pos_density2"] {
+            set_sky(&mut sky, field, &serde_json::json!([0.5, 0.25, 1.0])).expect(field);
+        }
+        assert_eq!(sky.cloud_pos_density1, Vec3::new(0.5, 0.25, 1.0));
+        assert_eq!(sky.cloud_pos_density2, Vec3::new(0.5, 0.25, 1.0));
+        set_sky(&mut sky, "cloud_scroll_rate", &serde_json::json!([0, 0])).expect("pair");
+        assert_eq!(sky.cloud_scroll_rate, Vec2::ZERO);
     }
 
     #[test]
