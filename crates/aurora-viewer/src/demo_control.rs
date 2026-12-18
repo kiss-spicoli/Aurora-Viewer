@@ -133,7 +133,10 @@ mod tests {
         assert_eq!(parse("quit"), Ok(Command::Quit));
         assert_eq!(parse("look reference on"), Ok(Command::Look(LookVerb::Reference(true))));
         assert_eq!(parse("look reference off"), Ok(Command::Look(LookVerb::Reference(false))));
-        assert_eq!(parse("look apply Harder sun"), Ok(Command::Look(LookVerb::Apply("Harder sun".into()))));
+        assert_eq!(
+            parse("look apply Harder sun"),
+            Ok(Command::Look(LookVerb::Apply("Harder sun".into())))
+        );
         assert_eq!(parse("look shared"), Ok(Command::Look(LookVerb::Shared)));
         assert_eq!(parse("look undo"), Ok(Command::Look(LookVerb::Undo)));
         assert!(parse("look apply").is_err());
