@@ -255,7 +255,6 @@ fn keep_for_undo(s: &mut Settings) {
 
 /// Put back what the last load replaced, and keep what is shown now, so
 /// that a second call goes forward again. False with nothing kept.
-#[cfg_attr(not(test), expect(dead_code, reason = "wired by the control verbs and the Looks window, not yet"))]
 pub fn undo_load(s: &mut Settings) -> bool {
     let Some(before) = s.look_undo.take() else {
         return false;
@@ -277,7 +276,6 @@ pub fn undo_load(s: &mut Settings) -> bool {
 /// the sea are left as they are, with the weather switched off so the
 /// server's shows; the person's own come back with `set_reference(false)`.
 /// There is no undo of the load itself.
-#[cfg_attr(not(test), expect(dead_code, reason = "wired by the control verbs and the Looks window, not yet"))]
 pub fn load_shared(s: &mut Settings) {
     keep_for_undo(s);
     let (weather, sea) = (s.weather.clone(), s.sea.clone());

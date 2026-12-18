@@ -2999,6 +2999,14 @@ impl App {
                             true
                         }
                         LookVerb::Apply(_) => false,
+                        LookVerb::Shared => {
+                            // then what the Shared action does to the world
+                            crate::looks::load_shared(&mut self.settings);
+                            self.world.eep.clear_local();
+                            self.panels.time_of_day = 0;
+                            true
+                        }
+                        LookVerb::Undo => crate::looks::undo_load(&mut self.settings),
                     };
                     if known {
                         self.snapshots.settings_changed = true;

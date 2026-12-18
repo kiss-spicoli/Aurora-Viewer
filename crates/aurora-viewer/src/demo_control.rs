@@ -33,6 +33,10 @@ pub enum LookVerb {
     Reference(bool),
     /// A saved look, by name (`apply`).
     Apply(String),
+    /// The shared environment over the Reference (`load_shared`).
+    Shared,
+    /// What the last load replaced, or the load again (`undo_load`).
+    Undo,
 }
 
 pub struct Control {
@@ -94,8 +98,10 @@ fn parse(line: &str) -> Result<Command, String> {
         "look" => match rest.split_once(' ').map_or((rest, ""), |(v, n)| (v, n.trim())) {
             ("reference", "on") => Ok(Command::Look(LookVerb::Reference(true))),
             ("reference", "off") => Ok(Command::Look(LookVerb::Reference(false))),
+            ("shared", "") => Ok(Command::Look(LookVerb::Shared)),
+            ("undo", "") => Ok(Command::Look(LookVerb::Undo)),
             ("apply", name) if !name.is_empty() => Ok(Command::Look(LookVerb::Apply(name.to_owned()))),
-            _ => Err("look reference on|off, look apply <name>".to_owned()),
+            _ => Err("look reference on|off, look apply <name>, look shared, look undo".to_owned()),
         },
         "capture" if !rest.is_empty() => Ok(Command::Capture(rest.into())),
         "quit" => Ok(Command::Quit),
@@ -128,6 +134,8 @@ mod tests {
         assert_eq!(parse("look reference on"), Ok(Command::Look(LookVerb::Reference(true))));
         assert_eq!(parse("look reference off"), Ok(Command::Look(LookVerb::Reference(false))));
         assert_eq!(parse("look apply Harder sun"), Ok(Command::Look(LookVerb::Apply("Harder sun".into()))));
+        assert_eq!(parse("look shared"), Ok(Command::Look(LookVerb::Shared)));
+        assert_eq!(parse("look undo"), Ok(Command::Look(LookVerb::Undo)));
         assert!(parse("look apply").is_err());
         assert!(parse("look reference").is_err());
         assert!(parse("look bogus").is_err());
