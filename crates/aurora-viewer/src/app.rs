@@ -2978,6 +2978,7 @@ impl App {
             return;
         };
         for command in control.poll() {
+            let time_of_day = self.settings.time_of_day;
             match command {
                 Command::Set(path, value) => match crate::demo_control::set(&self.settings, &path, value) {
                     Ok(new) => {
@@ -3053,6 +3054,11 @@ impl App {
                     }
                 }
                 Command::Quit => self.quit_at = Some(Instant::now()),
+            }
+            // a `set` or a look's time of day goes to the panels, which are
+            // written back to the settings later in the frame (as #742)
+            if self.settings.time_of_day != time_of_day {
+                self.panels.time_of_day = self.settings.time_of_day;
             }
         }
         self.demo_control = Some(control);
