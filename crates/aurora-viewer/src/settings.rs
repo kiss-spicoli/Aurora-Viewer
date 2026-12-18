@@ -4685,6 +4685,7 @@ impl Settings {
         self.interface_account = old.interface_account.clone();
         self.photo_held = old.photo_held.clone();
         self.look_held = old.look_held.clone();
+        self.look_undo = old.look_undo.clone();
         self.chat_log_account = old.chat_log_account.clone();
         self.newer_file = old.newer_file.clone();
         self.new_profile = old.new_profile;
