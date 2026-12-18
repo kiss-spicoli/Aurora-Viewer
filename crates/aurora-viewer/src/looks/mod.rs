@@ -19,7 +19,7 @@ macro_rules! look_fields {
     ($($field:ident),* $(,)?) => {
         /// The settings a look holds.
         #[cfg(test)]
-        pub const KEYS: &[&str] = &[$(stringify!($field)),*];
+        pub const KEYS: &[&str] = &[$(stringify!($field),)* LENS_FOV];
 
         /// The look `s` shows now.
         pub fn read(s: &Settings) -> Map<String, Value> {
@@ -29,6 +29,7 @@ macro_rules! look_fields {
                     look.insert(stringify!($field).to_owned(), v);
                 }
             )*
+            read_lens(s, &mut look);
             look
         }
 
@@ -42,8 +43,28 @@ macro_rules! look_fields {
                     s.$field = v;
                 }
             )*
+            write_lens(s, look);
         }
     };
+}
+
+/// The look key of the field of view: a member of `camera`, which as a whole
+/// (offsets, distance, smoothing) is the person's placement and no look.
+const LENS_FOV: &str = "camera.fov";
+
+fn read_lens(s: &Settings, look: &mut Map<String, Value>) {
+    look.insert(LENS_FOV.to_owned(), Value::from(f64::from(s.camera.fov)));
+}
+
+/// A look without the key, or with a value that is no number, leaves the
+/// person's field of view; the range is the camera's own.
+fn write_lens(s: &mut Settings, look: &Map<String, Value>) {
+    if let Some(fov) = look.get(LENS_FOV).and_then(Value::as_f64)
+        && fov.is_finite()
+    {
+        s.camera.fov = fov as f32;
+        s.camera = std::mem::take(&mut s.camera).sanitized();
+    }
 }
 
 look_fields!(
@@ -209,6 +230,70 @@ pub fn set_reference(s: &mut Settings, on: bool) {
     }
 }
 
+/// What a look load replaced: the values then shown and, when the Reference
+/// was on, the person's own values held under it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LookUndo {
+    values: Map<String, Value>,
+    held: Option<Box<Map<String, Value>>>,
+}
+
+/// The look shown now, without what the photo quality, the draw distance
+/// stepping or Autotune hold over it; a Reference's tuning stays.
+fn shown(s: &Settings) -> LookUndo {
+    let mut copy = s.clone();
+    copy.look_undo = None;
+    let held = copy.look_held.take();
+    let values = read(&copy.to_saved());
+    LookUndo { values, held }
+}
+
+/// Keep what is shown, before a load replaces it.
+fn keep_for_undo(s: &mut Settings) {
+    s.look_undo = Some(Box::new(shown(s)));
+}
+
+/// Put back what the last load replaced, and keep what is shown now, so
+/// that a second call goes forward again. False with nothing kept.
+#[cfg_attr(not(test), expect(dead_code, reason = "wired by the control verbs and the Looks window, not yet"))]
+pub fn undo_load(s: &mut Settings) -> bool {
+    let Some(before) = s.look_undo.take() else {
+        return false;
+    };
+    let now = shown(s);
+    s.photo_held = None;
+    s.draw_stepping = None;
+    s.autotune_hold = None;
+    write(s, &before.values);
+    s.look_held = before.held;
+    s.look_undo = Some(Box::new(now));
+    true
+}
+
+/// Load the shared environment over the Reference: the Reference's values
+/// are written (the person's are held, as for the toggle), then the sky
+/// comes from the server and the day cycle from time of day 0 (the caller
+/// also sends `EnvAction::Shared`, which acts on the world). The weather and
+/// the sea are left as they are, with the weather switched off so the
+/// server's shows; the person's own come back with `set_reference(false)`.
+/// There is no undo of the load itself.
+#[cfg_attr(not(test), expect(dead_code, reason = "wired by the control verbs and the Looks window, not yet"))]
+pub fn load_shared(s: &mut Settings) {
+    keep_for_undo(s);
+    let (weather, sea) = (s.weather.clone(), s.sea.clone());
+    if reference_on(s) {
+        // already on: start again from the Reference, not from what was tuned
+        write(s, &reference());
+    } else {
+        set_reference(s, true);
+    }
+    s.weather = weather;
+    s.sea = sea;
+    s.reference_sky = false;
+    s.time_of_day = 0;
+    s.weather.enabled = false;
+}
+
 /// Keep the look shown as `name` (a known name is replaced).
 pub fn save(s: &mut Settings, name: &str) {
     let name = name.trim();
@@ -224,6 +309,7 @@ pub fn apply(s: &mut Settings, name: &str) {
     let Some(look) = s.looks.get(name).cloned() else {
         return;
     };
+    keep_for_undo(s);
     set_reference(s, false);
     s.photo_held = None;
     s.draw_stepping = None;
@@ -233,7 +319,8 @@ pub fn apply(s: &mut Settings, name: &str) {
 
 /// The reference look's own sky and water: a morning sun 30 degrees up, low
 /// enough to cast shadows that can be checked, on a sky with a reflection
-/// probe ambiance.
+/// probe ambiance. Nothing in it moves with the clock: the clouds and both
+/// water waves have no scroll, so two pictures of the same view are equal.
 pub fn reference_environment() -> (SkyFrame, WaterFrame) {
     let sun = glam::Vec3::new(0.75, -0.433, 0.5);
     let sky = SkyFrame {
@@ -241,9 +328,15 @@ pub fn reference_environment() -> (SkyFrame, WaterFrame) {
         // a sky with a probe ambiance is not a classic one: left true, the
         // renderer lit it the classic way and the gains did nothing
         can_auto_adjust: false,
+        cloud_scroll_rate: glam::Vec2::ZERO,
         ..SkyFrame::with_sun(sun)
     };
-    (sky, WaterFrame::default())
+    let water = WaterFrame {
+        wave1: glam::Vec2::ZERO,
+        wave2: glam::Vec2::ZERO,
+        ..WaterFrame::default()
+    };
+    (sky, water)
 }
 
 /// Sunlight over ambient light, in stops, from the two gains: how far they
@@ -304,6 +397,159 @@ mod tests {
         let (sky, water) = reference_environment();
         let env = crate::world::env::Environment::from_eep(&sky, &water, glam::Vec2::ZERO, 128.0);
         assert!(!env.sky.classic && !env.sky.no_post);
+    }
+
+    #[test]
+    fn loading_the_shared_environment_starts_from_the_reference() {
+        let mut s = Settings {
+            reference_sky: true,
+            time_of_day: 3,
+            sun_gain: 1.7,
+            ..Default::default()
+        };
+        s.weather.enabled = true;
+        s.weather.amount = 0.6;
+        let mine = (s.weather.clone(), s.sea.clone());
+        load_shared(&mut s);
+        assert!(reference_on(&s));
+        assert_eq!(s.sun_gain, 1.0);
+        assert!(!s.reference_sky);
+        assert_eq!(s.time_of_day, 0);
+        // the weather keeps its values but is off; the sea is untouched
+        assert!(!s.weather.enabled);
+        assert_eq!(s.weather.amount, 0.6);
+        assert_eq!(s.sea, mine.1);
+        // the toggle gives the person's own back, the weather included
+        set_reference(&mut s, false);
+        assert_eq!((s.sun_gain, s.reference_sky, s.time_of_day), (1.7, true, 3));
+        assert!(s.weather.enabled);
+        assert_eq!(s.weather.amount, mine.0.amount);
+    }
+
+    #[test]
+    fn a_second_shared_load_drops_the_tuning_but_not_the_persons_values() {
+        let mut s = Settings {
+            sun_gain: 1.7,
+            ..Default::default()
+        };
+        load_shared(&mut s);
+        s.sun_gain = 2.5;
+        load_shared(&mut s);
+        assert_eq!(s.sun_gain, 1.0);
+        set_reference(&mut s, false);
+        assert_eq!(s.sun_gain, 1.7);
+    }
+
+    #[test]
+    fn undoing_a_load_gives_back_what_was_shown_and_redoes() {
+        let mut s = Settings {
+            sun_gain: 1.7,
+            ..Default::default()
+        };
+        s.camera.fov = 0.8;
+        assert!(!undo_load(&mut s));
+        load_shared(&mut s);
+        s.sun_gain = 2.5;
+        assert!(undo_load(&mut s));
+        assert!(!reference_on(&s));
+        assert_eq!((s.sun_gain, s.camera.fov), (1.7, 0.8));
+        // again: forward to the loaded look, with the tuning
+        assert!(undo_load(&mut s));
+        assert!(reference_on(&s));
+        assert_eq!(s.sun_gain, 2.5);
+        // and the toggle still gives the person's own values back
+        set_reference(&mut s, false);
+        assert_eq!(s.sun_gain, 1.7);
+    }
+
+    #[test]
+    fn a_load_over_the_reference_undoes_to_the_reference_and_its_tuning() {
+        let mut s = Settings {
+            exposure: 0.7,
+            ..Default::default()
+        };
+        set_reference(&mut s, true);
+        s.sun_gain = 2.0;
+        save(&mut s, "Mine");
+        apply(&mut s, "Mine");
+        assert!(!reference_on(&s));
+        assert!(undo_load(&mut s));
+        assert!(reference_on(&s));
+        assert_eq!(s.sun_gain, 2.0);
+        set_reference(&mut s, false);
+        assert_eq!(s.exposure, 0.7);
+    }
+
+    #[test]
+    fn a_second_load_replaces_the_kept_look() {
+        let mut s = Settings {
+            sun_gain: 1.2,
+            ..Default::default()
+        };
+        apply_named(&mut s, "A", 1.4);
+        apply_named(&mut s, "B", 1.6);
+        // the look before the second load (A's own 1.4 was tuned to 1.6 first)
+        assert!(undo_load(&mut s));
+        assert_eq!(s.sun_gain, 1.6);
+        assert!(undo_load(&mut s));
+        assert_eq!(s.sun_gain, 1.6);
+    }
+
+    fn apply_named(s: &mut Settings, name: &str, sun: f32) {
+        s.sun_gain = sun;
+        save(s, name);
+        apply(s, name);
+    }
+
+    #[test]
+    fn the_reference_environment_does_not_scroll() {
+        let (sky, water) = reference_environment();
+        assert_eq!(sky.cloud_scroll_rate, glam::Vec2::ZERO);
+        assert_eq!((water.wave1, water.wave2), (glam::Vec2::ZERO, glam::Vec2::ZERO));
+        // the rest of the water is the default one, and the zero is in range
+        assert_eq!(water.validated().wave1, glam::Vec2::ZERO);
+    }
+
+    #[test]
+    fn the_reference_holds_the_default_lens_and_gives_the_persons_back() {
+        let mut s = Settings::default();
+        s.camera.fov = 0.5;
+        set_reference(&mut s, true);
+        assert_eq!(s.camera.fov, crate::camera::DEFAULT_FOV);
+        // a zoom made meanwhile is dropped with the rest
+        s.camera.fov = 1.2;
+        set_reference(&mut s, false);
+        assert_eq!(s.camera.fov, 0.5);
+    }
+
+    #[test]
+    fn a_look_writes_the_field_of_view_and_nothing_else_of_the_camera() {
+        let mut s = Settings::default();
+        s.camera.camera_offset = [1.0, 2.0, 3.0];
+        let mut look = Map::new();
+        look.insert(LENS_FOV.to_owned(), Value::from(0.9));
+        write(&mut s, &look);
+        assert_eq!(s.camera.fov, 0.9);
+        assert_eq!(s.camera.camera_offset, [1.0, 2.0, 3.0]);
+        // no key, or no number: left as it is
+        write(&mut s, &Map::new());
+        look.insert(LENS_FOV.to_owned(), Value::from("wide"));
+        write(&mut s, &look);
+        assert_eq!(s.camera.fov, 0.9);
+        // out of range: the camera's own bound
+        look.insert(LENS_FOV.to_owned(), Value::from(10.0));
+        write(&mut s, &look);
+        assert!(s.camera.fov < 10.0);
+    }
+
+    #[test]
+    fn a_saved_look_keeps_the_field_of_view() {
+        let mut s = Settings::default();
+        s.camera.fov = 0.8;
+        save(&mut s, "Tele");
+        s.camera.fov = 1.0;
+        apply(&mut s, "Tele");
+        assert_eq!(s.camera.fov, 0.8);
     }
 
     #[test]

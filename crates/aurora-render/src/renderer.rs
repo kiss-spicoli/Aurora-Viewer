@@ -23909,7 +23909,7 @@ mod tests {
         // (and each reads the environment through it alone)
         for line in [
             "ProbeLookup(r, env_rough * probe_max_lod(), false)",
-            "col += env * env_brdf(f0, env_rough, nv) * occl * mat_ao;",
+            "col += env * env_brdf(f0, env_rough, nv) * occl * mat_ao * frame.sky_horizon.w;",
             "var env = probe_radiance(probe_point(world_pos, n), frag, r, env_rough, sky_env);",
             "col += env * env_brdf(f0, env_rough, nv) * mat_ao * specular_occlusion(frag, r, env_rough, 1.0);",
         ] {
