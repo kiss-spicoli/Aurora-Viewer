@@ -14,21 +14,35 @@ pub struct State {
     name: String,
     /// The saved look whose delete button was pressed once.
     deleting: Option<String>,
+    /// The last save left the sky out (set by the app).
+    pub sky_not_kept: bool,
 }
 
-/// Draw the window. True: a setting changed.
-pub fn show(ctx: &egui::Context, p: &Palette, s: &mut Settings, state: &mut State, open: &mut bool) -> bool {
+/// What the window asks for.
+#[derive(Debug, Default)]
+pub struct Outcome {
+    /// A setting changed.
+    pub changed: bool,
+    /// Save the look shown under this name (the app adds the sky).
+    pub save: Option<String>,
+    /// Load this saved look (the app applies its sky).
+    pub apply: Option<String>,
+}
+
+/// Draw the window.
+pub fn show(ctx: &egui::Context, p: &Palette, s: &mut Settings, state: &mut State, open: &mut bool) -> Outcome {
     if !*open {
-        return false;
+        return Outcome::default();
     }
     let pos = egui::pos2(ctx.content_rect().left() + 40.0, ctx.content_rect().top() + 90.0);
     widgets::Floater::new("aurora_looks", aurora_i18n::tr!("looks-title"), pos, WINDOW_SIZE)
         .show(ctx, p, open, |ui| body(ui, p, s, state))
-        .unwrap_or(false)
+        .unwrap_or_default()
 }
 
-fn body(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, state: &mut State) -> bool {
+fn body(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, state: &mut State) -> Outcome {
     let mut changed = false;
+    let (mut save, mut apply) = (None, None);
     // the reference first, at the very top
     let mut on = crate::looks::reference_on(s);
     if widgets::switch_labeled(ui, p, &mut on, aurora_i18n::tr!("looks-reference")).changed() {
@@ -76,11 +90,13 @@ fn body(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, state: &mut State) -> 
             aurora_i18n::tr!("looks-save")
         };
         if ui.add_enabled(!name.is_empty(), egui::Button::new(label)).clicked() {
-            crate::looks::save(s, &name);
+            save = Some(name);
             state.name.clear();
-            changed = true;
         }
     });
+    if state.sky_not_kept {
+        ui.weak(aurora_i18n::tr!("looks-sky-not-kept"));
+    }
     if s.looks.is_empty() {
         ui.weak(aurora_i18n::tr!("looks-none"));
     }
@@ -89,8 +105,7 @@ fn body(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, state: &mut State) -> 
         for name in names {
             ui.horizontal(|ui| {
                 if ui.button(aurora_i18n::tr!("looks-apply")).clicked() {
-                    crate::looks::apply(s, &name);
-                    changed = true;
+                    apply = Some(name.clone());
                 }
                 // a second press deletes
                 let asked = state.deleting.as_deref() == Some(name.as_str());
@@ -112,5 +127,5 @@ fn body(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, state: &mut State) -> 
             });
         }
     });
-    changed
+    Outcome { changed, save, apply }
 }

@@ -193,6 +193,27 @@ look_fields!(
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SavedLook {
     pub values: Map<String, Value>,
+    /// The sky the look was saved with (LLSD notation of
+    /// `SkyFrame::settings_llsd`), only when [`sky_to_keep`] allows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sky: Option<String>,
+}
+
+/// The sky to store in a look, None when it may not be kept: rights unknown
+/// or less than copy, modify and transfer (the strictest rule of AGENTS.md
+/// section 2), or a classic sky (no probe ambiance). `flags` are the settings
+/// flags of the shown sky's source.
+pub fn sky_to_keep(sky: &SkyFrame, flags: Option<u32>) -> Option<String> {
+    let rights = crate::world::env_edit::Rights::from_flags(flags?);
+    let full = rights.save && rights.copy && rights.modify && rights.transfer;
+    (full && !sky.can_auto_adjust).then(|| aurora_llsd::to_notation(&sky.settings_llsd()))
+}
+
+/// The sky stored in the saved look `name`.
+pub fn kept_sky(s: &Settings, name: &str) -> Option<SkyFrame> {
+    let text = s.looks.get(name)?.sky.as_ref()?;
+    let map = aurora_llsd::from_notation(text.as_bytes()).ok()?;
+    crate::world::eep::sky_frame_over(&SkyFrame::default(), &map)
 }
 
 fn reference() -> Map<String, Value> {
@@ -293,13 +314,13 @@ pub fn load_shared(s: &mut Settings) {
 }
 
 /// Keep the look shown as `name` (a known name is replaced).
-pub fn save(s: &mut Settings, name: &str) {
+pub fn save(s: &mut Settings, name: &str, sky: Option<String>) {
     let name = name.trim();
     if name.is_empty() {
         return;
     }
     let values = if reference_on(s) { read(s) } else { read(&s.to_saved()) };
-    s.looks.insert(name.to_owned(), SavedLook { values });
+    s.looks.insert(name.to_owned(), SavedLook { values, sky });
 }
 
 /// Make the saved look `name` the user's own values.
@@ -381,7 +402,7 @@ mod tests {
         let mut s = Settings::default();
         set_reference(&mut s, true);
         s.sun_gain = 1.5;
-        save(&mut s, " Harder sun ");
+        save(&mut s, " Harder sun ", None);
         set_reference(&mut s, false);
         assert_eq!(s.sun_gain, 1.0);
         apply(&mut s, "Harder sun");
@@ -468,7 +489,7 @@ mod tests {
         };
         set_reference(&mut s, true);
         s.sun_gain = 2.0;
-        save(&mut s, "Mine");
+        save(&mut s, "Mine", None);
         apply(&mut s, "Mine");
         assert!(!reference_on(&s));
         assert!(undo_load(&mut s));
@@ -495,8 +516,35 @@ mod tests {
 
     fn apply_named(s: &mut Settings, name: &str, sun: f32) {
         s.sun_gain = sun;
-        save(s, name);
+        save(s, name, None);
         apply(s, name);
+    }
+
+    #[test]
+    fn a_sky_is_kept_only_with_full_rights_and_an_ambiance() {
+        use crate::world::env_edit::{FLAG_NOCOPY, FLAG_NOMOD, FLAG_NOSAVE, FLAG_NOTRANS};
+        let (sky, _) = reference_environment();
+        for flags in [FLAG_NOCOPY, FLAG_NOMOD, FLAG_NOTRANS, FLAG_NOSAVE] {
+            assert_eq!(sky_to_keep(&sky, Some(flags)), None);
+        }
+        assert_eq!(sky_to_keep(&sky, None), None);
+        let classic = SkyFrame {
+            can_auto_adjust: true,
+            ..sky
+        };
+        assert_eq!(sky_to_keep(&classic, Some(0)), None);
+
+        let mut s = Settings::default();
+        save(&mut s, "Sky", sky_to_keep(&sky, Some(0)));
+        let back = kept_sky(&s, "Sky").expect("the stored sky");
+        assert_eq!((back.probe_ambiance, back.can_auto_adjust), (sky.probe_ambiance, false));
+        assert_eq!(back.cloud_scroll_rate, sky.cloud_scroll_rate);
+    }
+
+    #[test]
+    fn a_look_saved_without_a_sky_loads() {
+        let look: SavedLook = serde_json::from_str(r#"{"values":{}}"#).expect("an older look");
+        assert_eq!(look.sky, None);
     }
 
     #[test]
@@ -544,7 +592,7 @@ mod tests {
     fn a_saved_look_keeps_the_field_of_view() {
         let mut s = Settings::default();
         s.camera.fov = 0.8;
-        save(&mut s, "Tele");
+        save(&mut s, "Tele", None);
         s.camera.fov = 1.0;
         apply(&mut s, "Tele");
         assert_eq!(s.camera.fov, 0.8);

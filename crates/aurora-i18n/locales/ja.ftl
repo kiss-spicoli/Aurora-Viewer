@@ -17552,3 +17552,4 @@ looks-none = 保存したルックはありません
 looks-apply = 適用
 looks-delete = 削除
 looks-delete-confirm = 削除しますか？
+looks-sky-not-kept = 空は保存されませんでした。クラシックな空、制限、または権限により保持できません。

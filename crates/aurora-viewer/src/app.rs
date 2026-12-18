@@ -313,6 +313,7 @@ mod land_rights;
 mod link_health;
 mod login_favorites;
 mod login_start;
+mod look_load;
 mod lost_textures;
 mod marketplace_listings;
 mod media_pack;
@@ -1503,6 +1504,8 @@ pub struct App {
     env_ui: ui::environment::EnvironmentUi,
     /// The selector's folder fetches started (the selector was opened).
     env_scan: bool,
+    /// The local environment the last look load replaced, for its undo.
+    look_env: Option<Box<crate::world::eep_env::LocalAside>>,
     /// "Personal lighting" was open last frame (captures on opening).
     lighting_was_open: bool,
     /// Personal Lighting changed the night sky's place: saved once the
@@ -2886,6 +2889,7 @@ impl App {
             group_profile_ui: Default::default(),
             env_ui: Default::default(),
             env_scan: false,
+            look_env: None,
             lighting_was_open: false,
             night_sky_unsaved: false,
             env_editor: Default::default(),
@@ -2995,19 +2999,12 @@ impl App {
                             crate::looks::set_reference(&mut self.settings, *on);
                             true
                         }
-                        LookVerb::Apply(name) if self.settings.looks.contains_key(name) => {
-                            crate::looks::apply(&mut self.settings, name);
-                            true
-                        }
-                        LookVerb::Apply(_) => false,
+                        LookVerb::Apply(name) => self.apply_look(name),
                         LookVerb::Shared => {
-                            // then what the Shared action does to the world
-                            crate::looks::load_shared(&mut self.settings);
-                            self.world.eep.clear_local();
-                            self.panels.time_of_day = 0;
+                            self.load_shared_look();
                             true
                         }
-                        LookVerb::Undo => crate::looks::undo_load(&mut self.settings),
+                        LookVerb::Undo => self.undo_look(),
                     };
                     if known {
                         self.snapshots.settings_changed = true;
@@ -3057,7 +3054,9 @@ impl App {
             }
             // a `set` or a look's time of day goes to the panels, which are
             // written back to the settings later in the frame (as #742)
-            if self.settings.time_of_day != time_of_day {
+            // Not under the Reference's own sky: its time of day is not shown,
+            // and loading that preset would replace the person's local sky
+            if self.settings.time_of_day != time_of_day && !self.settings.reference_sky {
                 self.panels.time_of_day = self.settings.time_of_day;
             }
         }
@@ -24398,12 +24397,21 @@ impl App {
                     self.env_ui.refresh(&ctx, &self.world.inventory);
                 }
                 let time_of_day = self.settings.time_of_day;
-                if ui::looks_window::show(&ctx, &p, &mut self.settings, &mut self.panels.looks_state, &mut self.panels.looks) {
+                let looks = ui::looks_window::show(&ctx, &p, &mut self.settings, &mut self.panels.looks_state, &mut self.panels.looks);
+                if let Some(name) = &looks.save {
+                    self.save_look(name);
+                }
+                if let Some(name) = &looks.apply {
+                    self.apply_look(name);
+                }
+                if looks.changed || looks.save.is_some() || looks.apply.is_some() {
                     self.folders.settings_changed = true;
                 }
                 // a look's time of day goes to the panels, which are written
-                // back to the settings later in the frame (as for Preferences, #742)
-                if self.settings.time_of_day != time_of_day {
+                // back to the settings later in the frame (as for Preferences, #742).
+                // Not under the Reference's own sky: its time of day is not shown,
+                // and loading that preset would replace the person's local sky
+                if self.settings.time_of_day != time_of_day && !self.settings.reference_sky {
                     self.panels.time_of_day = self.settings.time_of_day;
                 }
                 let mut open = self.panels.environment;

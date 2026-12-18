@@ -17775,3 +17775,4 @@ looks-none = Aucun rendu enregistré
 looks-apply = Appliquer
 looks-delete = Supprimer
 looks-delete-confirm = Supprimer ?
+looks-sky-not-kept = Enregistré sans le ciel : un ciel classique, une restriction ou ses permissions ne permettent pas de le garder.

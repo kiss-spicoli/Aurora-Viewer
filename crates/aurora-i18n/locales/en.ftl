@@ -17769,3 +17769,4 @@ looks-none = No saved looks
 looks-apply = Apply
 looks-delete = Delete
 looks-delete-confirm = Delete it?
+looks-sky-not-kept = Saved without the sky: a classic sky, a restriction or its permissions do not allow keeping it.
