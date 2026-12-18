@@ -254,6 +254,7 @@ fn keep_for_undo(s: &mut Settings) {
 
 /// Put back what the last load replaced, and keep what is shown now, so
 /// that a second call goes forward again. False with nothing kept.
+#[expect(dead_code, reason = "wired by the control verbs and the Looks window, not yet")]
 pub fn undo_load(s: &mut Settings) -> bool {
     let Some(before) = s.look_undo.take() else {
         return false;
@@ -275,6 +276,7 @@ pub fn undo_load(s: &mut Settings) -> bool {
 /// the sea are left as they are, with the weather switched off so the
 /// server's shows; the person's own come back with `set_reference(false)`.
 /// There is no undo of the load itself.
+#[expect(dead_code, reason = "wired by the control verbs and the Looks window, not yet")]
 pub fn load_shared(s: &mut Settings) {
     keep_for_undo(s);
     let (weather, sea) = (s.weather.clone(), s.sea.clone());
@@ -479,8 +481,10 @@ mod tests {
 
     #[test]
     fn a_second_load_replaces_the_kept_look() {
-        let mut s = Settings::default();
-        s.sun_gain = 1.2;
+        let mut s = Settings {
+            sun_gain: 1.2,
+            ..Default::default()
+        };
         apply_named(&mut s, "A", 1.4);
         apply_named(&mut s, "B", 1.6);
         // the look before the second load (A's own 1.4 was tuned to 1.6 first)
