@@ -292,7 +292,10 @@ mod tests {
         assert!(set_water(&mut water, "wave1", &serde_json::json!([1])).is_err());
         assert!(set_water(&mut water, "fog_density", &"high".into()).is_err());
         assert_eq!(water, before);
-        assert_eq!(parse("water wave1 [0, 0]"), Ok(Command::Water("wave1".into(), serde_json::json!([0, 0]))));
+        assert_eq!(
+            parse("water wave1 [0, 0]"),
+            Ok(Command::Water("wave1".into(), serde_json::json!([0, 0])))
+        );
         assert!(parse("water wave1").is_err());
     }
 
