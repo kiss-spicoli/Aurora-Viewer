@@ -24169,8 +24169,8 @@ impl App {
                 }
                 // a look's time of day goes to the panels, which are written
                 // back to the settings later in the frame (as for Preferences, #742)
-                if self.settings.time_of_day != time_of_day {
-                    self.panels.time_of_day = self.settings.time_of_day;
+                if let Some(t) = crate::looks::time_of_day_for_panels(time_of_day, &self.settings) {
+                    self.panels.time_of_day = t;
                 }
                 let mut open = self.panels.environment;
                 let mut lighting = self.panels.personal_lighting;

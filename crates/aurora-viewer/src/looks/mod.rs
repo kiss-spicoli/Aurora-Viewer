@@ -316,6 +316,14 @@ pub fn apply(s: &mut Settings, name: &str) {
     write(s, &look.values);
 }
 
+/// The time of day the panels must take after a look changed the settings'
+/// from `before`, None to leave them. None under the Reference's own sky: its
+/// time of day is not shown, and loading that preset would replace the
+/// person's local sky (switching the Reference off would then clear it).
+pub fn time_of_day_for_panels(before: u8, s: &Settings) -> Option<u8> {
+    (s.time_of_day != before && !s.reference_sky).then_some(s.time_of_day)
+}
+
 /// The reference look's own sky and water: a morning sun 30 degrees up, low
 /// enough to cast shadows that can be checked, on a sky with a reflection
 /// probe ambiance. Nothing in it moves with the clock: the clouds and both
@@ -498,6 +506,20 @@ mod tests {
         s.sun_gain = sun;
         save(s, name);
         apply(s, name);
+    }
+
+    #[test]
+    fn the_panels_follow_a_looks_time_of_day_only_without_the_reference_sky() {
+        let mut s = Settings::default();
+        let before = s.time_of_day;
+        set_reference(&mut s, true);
+        assert_ne!(s.time_of_day, before);
+        assert_eq!(time_of_day_for_panels(before, &s), None);
+        // switched off again: the person's value is back, nothing to move
+        set_reference(&mut s, false);
+        assert_eq!(time_of_day_for_panels(before, &s), None);
+        s.time_of_day = 4;
+        assert_eq!(time_of_day_for_panels(before, &s), Some(4));
     }
 
     #[test]
